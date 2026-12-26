@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useState } from 'react'
+import { supabase } from './supabase'
 
 /**
  * Thin fetch wrapper around the Dharti backend.
  *
  *  - Base URL comes from VITE_API_URL (default http://localhost:8000).
+ *  - Every call carries the Supabase session token as `Authorization: Bearer …`
+ *    so the FastAPI `require(...)` guard can check `profiles.role`.
  *  - If the backend is unreachable (or not yet built), it transparently falls
  *    back to a seeded in-memory mock so every dashboard route is demoable.
  *
@@ -15,6 +18,18 @@ export const API_BASE_URL =
   'http://localhost:8000'
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/** Bearer header for the current Supabase session (empty when not signed in). */
+async function authHeader() {
+  if (!supabase) return {}
+  try {
+    const { data } = await supabase.auth.getSession()
+    const token = data?.session?.access_token
+    return token ? { Authorization: `Bearer ${token}` } : {}
+  } catch {
+    return {}
+  }
+}
 
 const mockDb = {
   /* ------------------------------------------------------------------ Admin */
@@ -265,10 +280,16 @@ export async function request(path, { method = 'GET', body, headers, signal } = 
     const res = await fetch(url, {
       method,
       signal,
-      headers: { 'Content-Type': 'application/json', ...headers },
+      headers: { 'Content-Type': 'application/json', ...(await authHeader()), ...headers },
       body: body !== undefined ? JSON.stringify(body) : undefined,
     })
-    if (!res.ok) throw new Error(`Request failed with ${res.status}`)
+    if (!res.ok) {
+      const detail = await res.json().catch(() => null)
+      const error = new Error(detail?.detail || `Request failed with ${res.status}`)
+      error.status = res.status
+      throw error
+    }
+    if (res.status === 204) return null
     return await res.json()
   } catch (error) {
     const mock = resolveMock(path)
