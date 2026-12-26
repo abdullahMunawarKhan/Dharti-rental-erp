@@ -34,13 +34,20 @@ class MachineOut(BaseModel):
     engine_hours: Decimal
     next_service_hours: Decimal
     status: str  # available | under_repair
-    loan_emi_paise: int
-    subsidy_percent: Decimal
-    subsidy_status: str | None
+    created_at: datetime
 
 
 class MachineStatusIn(BaseModel):
-    status: str = Field(pattern="^(available|under_repair)$")
+    status: str = Field(pattern="^(available|under_repair|allocated)$")
+
+
+class MachineIn(BaseModel):
+    name: str = Field(min_length=1)
+    type: str = Field(pattern="^(tractor|rotavator|seed_drill|harvester|straw_reaper)$")
+    has_engine: bool = False
+    engine_hours: Decimal = Decimal(0)
+    next_service_hours: Decimal = Decimal(250)
+    status: str = Field(default="available", pattern="^(available|under_repair|allocated)$")
 
 
 class OperatorOut(BaseModel):
@@ -51,6 +58,10 @@ class OperatorOut(BaseModel):
     status: str  # active | on_leave
     hourly_rate_paise: int
     profile_id: uuid.UUID | None
+
+
+class OperatorStatusIn(BaseModel):
+    status: str = Field(pattern="^(active|on_leave|on_duty)$")
 
 
 class BreakdownIn(BaseModel):
@@ -170,6 +181,16 @@ def list_machines(status: str | None = None, db: Session = Depends(get_db)):
     if status:
         q = q.where(Machine.status == status)
     return db.scalars(q).all()
+
+
+@router.post("/machines", response_model=MachineOut, status_code=201)
+def create_machine(body: MachineIn, db: Session = Depends(get_db)):
+    """Add a new machine to the fleet register."""
+    machine = Machine(**body.model_dump())
+    db.add(machine)
+    db.commit()
+    db.refresh(machine)
+    return machine
 
 
 @router.patch("/machines/{machine_id}/status", response_model=MachineOut)
@@ -397,3 +418,14 @@ def list_operators(status: str | None = None, db: Session = Depends(get_db)):
     if status:
         q = q.where(Operator.status == status)
     return db.scalars(q).all()
+
+
+@router.patch("/operators/{operator_id}/status", response_model=OperatorOut)
+def set_operator_status(operator_id: int, body: OperatorStatusIn, db: Session = Depends(get_db)):
+    operator = db.get(Operator, operator_id)
+    if not operator:
+        raise HTTPException(404, "No such operator")
+    operator.status = body.status
+    db.commit()
+    db.refresh(operator)
+    return operator

@@ -11,6 +11,7 @@ import {
   Wallet,
   Wrench,
 } from 'lucide-react'
+import { PageLoader } from '../../components/Loader'
 import { Link } from 'react-router-dom'
 import { useApi } from '../../lib/api'
 import { formatDate, paiseToRupees } from '../../lib/format'
@@ -263,15 +264,5 @@ function Row({ label, value }) {
 }
 
 function PageSkeleton() {
-  return (
-    <div className="space-y-4">
-      <div className="h-24 animate-pulse rounded-2xl bg-slate-100" />
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-6">
-        {Array.from({ length: 6 }).map((_, i) => (
-          <div key={i} className="h-24 animate-pulse rounded-2xl bg-slate-100" />
-        ))}
-      </div>
-      <div className="h-64 animate-pulse rounded-2xl bg-slate-100" />
-    </div>
-  )
+  return <PageLoader className="min-h-[32rem]" />
 }

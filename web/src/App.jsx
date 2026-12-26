@@ -29,9 +29,13 @@ import Reports from './admin/pages/Reports'
 import DispatchBoard from './manager/pages/DispatchBoard'
 import Bookings from './manager/pages/Bookings'
 import Farmers from './manager/pages/Farmers'
+import Operators from './manager/pages/Operators'
+import Resources from './manager/pages/Resources'
 import SmallTools from './manager/pages/SmallTools'
-import JobLogs from './manager/pages/JobLogs'
+// Job Logs module disabled for now — re-enable when we revisit it.
+// import JobLogs from './manager/pages/JobLogs'
 import OutboxAlerts from './manager/pages/OutboxAlerts'
+import Billing from './pages/Billing'
 import { LangProvider } from './lib/i18n'
 
 /** Marketing landing page — unchanged, composed from the existing sections. */
@@ -75,6 +79,7 @@ function App() {
           >
             <Route index element={<AdminDashboard />} />
             <Route path="financials" element={<Financials />} />
+            <Route path="billing" element={<Billing />} />
             <Route path="fleet-health" element={<AdminFleetHealth />} />
             <Route path="reports" element={<Reports />} />
           </Route>
@@ -91,8 +96,12 @@ function App() {
             <Route index element={<DispatchBoard />} />
             <Route path="bookings" element={<Bookings />} />
             <Route path="farmers" element={<Farmers />} />
+            <Route path="operators" element={<Operators />} />
+            <Route path="resources" element={<Resources />} />
             <Route path="tools" element={<SmallTools />} />
-            <Route path="job-logs" element={<JobLogs />} />
+            {/* Job Logs module disabled for now — re-enable when we revisit it. */}
+            {/* <Route path="job-logs" element={<JobLogs />} /> */}
+            <Route path="billing" element={<Billing />} />
             <Route path="outbox" element={<OutboxAlerts />} />
           </Route>
 

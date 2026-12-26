@@ -11,6 +11,7 @@ farmer's rows.
 """
 from datetime import date, datetime
 from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -30,6 +31,8 @@ farmer_only = require("farmer")
 
 SERVICES = ("rotavator", "seed_drill", "harvester", "straw_reaper", "small_tool")
 MACHINE_SERVICES = ("rotavator", "seed_drill", "harvester", "straw_reaper")
+IST = ZoneInfo("Asia/Kolkata")
+PAST_BOOKING_MSG = "Booking date/time cannot be in the past"
 # keys a staff proposal is allowed to change on the booking when the farmer accepts
 PROPOSAL_KEYS = ("preferred_date", "scheduled_start", "scheduled_end", "dispatch_at", "machine_id",
                  "implement_id", "operator_id", "estimated_acres", "estimated_hours",
@@ -50,6 +53,28 @@ def own_booking(db: Session, farmer: Farmer, booking_id: int) -> Booking:
     if not booking or booking.farmer_id != farmer.id:
         raise HTTPException(404, "No such booking")
     return booking
+
+
+def now_ist() -> datetime:
+    """The authoritative "now" — always India Standard Time, never client-supplied."""
+    return datetime.now(IST)
+
+
+def as_ist(value: datetime) -> datetime:
+    """Treat a naive datetime as IST wall-clock; keep an aware one as-is."""
+    return value if value.tzinfo else value.replace(tzinfo=IST)
+
+
+def guard_future(preferred_date: date | None, scheduled_start: datetime | None,
+                 pickup_due_at: datetime | None) -> None:
+    """Reject a booking that is already in the past (server clock is authoritative)."""
+    now = now_ist()
+    if preferred_date is not None and preferred_date < now.date():
+        raise HTTPException(400, PAST_BOOKING_MSG)
+    if scheduled_start is not None and as_ist(scheduled_start) < now:
+        raise HTTPException(400, PAST_BOOKING_MSG)
+    if pickup_due_at is not None and as_ist(pickup_due_at) <= now:
+        raise HTTPException(400, PAST_BOOKING_MSG)
 
 
 def travel_eta(db: Session, farmer: Farmer, field: FarmerField | None) -> int:
@@ -143,7 +168,10 @@ class BookingIn(BaseModel):
     service: str
     field_id: int | None = None
     preferred_date: date | None = None
+    scheduled_start: datetime | None = None  # requested time slot (IST)
     estimated_acres: Decimal | None = Field(default=None, gt=0)
+    # the quantity the farmer asked for, in the service's billing unit (hours for rotavator, acres otherwise)
+    billing_quantity: Decimal | None = Field(default=None, ge=0)
     notes: str | None = Field(default=None, max_length=500)
     source: str = Field(default="app", pattern="^(app|call)$")
     delivery_eta_mins: int | None = Field(default=None, ge=0)
@@ -156,6 +184,8 @@ class BookingPatch(BaseModel):
     service: str | None = None
     field_id: int | None = None
     preferred_date: date | None = None
+    scheduled_start: datetime | None = None
+    billing_quantity: Decimal | None = Field(default=None, ge=0)
     notes: str | None = Field(default=None, max_length=500)
     delivery_eta_mins: int | None = Field(default=None, ge=0)
     pickup_due_at: datetime | None = None
@@ -307,6 +337,7 @@ def check_field(db: Session, farmer: Farmer, field_id: int | None) -> FarmerFiel
 def create_booking(body: BookingIn, farmer: Farmer = Depends(mine), db: Session = Depends(get_db)):
     if body.service not in SERVICES:
         raise HTTPException(422, f"service must be one of {', '.join(SERVICES)}")
+    guard_future(body.preferred_date, body.scheduled_start, body.pickup_due_at)
     field = check_field(db, farmer, body.field_id)
     booking = Booking(
         farmer_id=farmer.id,
@@ -315,8 +346,10 @@ def create_booking(body: BookingIn, farmer: Farmer = Depends(mine), db: Session 
         source=body.source,
         village_id=(field.village_id if field else None) or farmer.village_id,
         preferred_date=body.preferred_date,
+        scheduled_start=body.scheduled_start,
         details=build_details(body.pickup_due_at, body.machine_id, body.tool_id),
         estimated_acres=body.estimated_acres or (field.area_acres if field else None),
+        billing_quantity=body.billing_quantity,
         delivery_eta_mins=(body.delivery_eta_mins if body.delivery_eta_mins is not None
                            else travel_eta(db, farmer, field)) if body.service in MACHINE_SERVICES else None,
         status="draft",
@@ -340,6 +373,15 @@ def update_booking(booking_id: int, body: BookingPatch, farmer: Farmer = Depends
         if data["service"] not in SERVICES:
             raise HTTPException(422, f"service must be one of {', '.join(SERVICES)}")
         booking.service = data["service"]
+    # guard against a past request using the values as they will be after this edit
+    effective_date = data["preferred_date"] if "preferred_date" in data else booking.preferred_date
+    effective_start = data["scheduled_start"] if "scheduled_start" in data else booking.scheduled_start
+    if "pickup_due_at" in data:
+        effective_due = data["pickup_due_at"]
+    else:
+        stored_due = (booking.details or {}).get("pickup_due_at")
+        effective_due = datetime.fromisoformat(stored_due) if stored_due else None
+    guard_future(effective_date, effective_start, effective_due)
     if "field_id" in data:
         field = check_field(db, farmer, data["field_id"])
         booking.field_id = field.id if field else None
@@ -347,6 +389,10 @@ def update_booking(booking_id: int, body: BookingPatch, farmer: Farmer = Depends
         booking.delivery_eta_mins = travel_eta(db, farmer, field) if booking.service in MACHINE_SERVICES else None
     if "preferred_date" in data:
         booking.preferred_date = data["preferred_date"]
+    if "scheduled_start" in data:
+        booking.scheduled_start = data["scheduled_start"]
+    if "billing_quantity" in data:
+        booking.billing_quantity = data["billing_quantity"]
     if "notes" in data:
         booking.notes = data["notes"]
     if "delivery_eta_mins" in data and data["delivery_eta_mins"] is not None:

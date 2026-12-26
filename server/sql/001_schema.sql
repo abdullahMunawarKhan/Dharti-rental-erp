@@ -76,7 +76,7 @@ CREATE TABLE IF NOT EXISTS operators (
     id                BIGSERIAL PRIMARY KEY,
     name              TEXT NOT NULL,
     phone             TEXT UNIQUE NOT NULL CHECK (phone ~ '^[0-9]{10}$'),
-    status            TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'on_leave')),
+    status            TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'on_leave', 'on_duty')),
     hourly_rate_paise INTEGER NOT NULL DEFAULT 15000,  -- Rs 150/hr for payroll
     profile_id        UUID UNIQUE REFERENCES profiles(id) ON DELETE SET NULL,  -- ADDED: operator login later
     created_at        TIMESTAMPTZ NOT NULL DEFAULT NOW()
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS machines (
     has_engine         BOOLEAN NOT NULL DEFAULT FALSE,  -- tractor, harvester: engine hours count up
     engine_hours       NUMERIC(10,2) NOT NULL DEFAULT 0,
     next_service_hours NUMERIC(10,2) NOT NULL DEFAULT 250,
-    status             TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'under_repair')),
+    status             TEXT NOT NULL DEFAULT 'available' CHECK (status IN ('available', 'under_repair', 'allocated')),
     loan_emi_paise     INTEGER NOT NULL DEFAULT 0,
     subsidy_percent    NUMERIC(5,2) NOT NULL DEFAULT 0,
     subsidy_status     TEXT DEFAULT 'na' CHECK (subsidy_status IN ('na', 'pending', 'approved', 'received')),
@@ -177,6 +177,9 @@ CREATE TABLE IF NOT EXISTS bookings (
                      ) STORED,
     estimated_acres   NUMERIC(8,2),
     estimated_hours   NUMERIC(6,2),
+    -- ADDED: the quantity the farmer asked for, in the service's billing unit
+    -- (hours for rotavator, acres for seed drill / harvester / straw reaper). NULL for unmetered requests.
+    billing_quantity  NUMERIC(8,2) CHECK (billing_quantity IS NULL OR billing_quantity >= 0),
     delivery_eta_mins INTEGER,                 -- NULL for small_tool (self-pickup)
     -- FIX: added 'awaiting_farmer' (staff proposed a change; the farmer accepts or rejects in the app)
     status           TEXT NOT NULL DEFAULT 'draft'

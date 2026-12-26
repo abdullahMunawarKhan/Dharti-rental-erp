@@ -1,17 +1,10 @@
 import { useEffect, useState } from 'react'
 import { Navigate } from 'react-router-dom'
-import { Loader2 } from 'lucide-react'
+import { FullScreenLoader } from './Loader'
 import { dashboardPathForRole, supabase } from '../lib/supabase'
 
 function Checking() {
-  return (
-    <div className="grid min-h-screen place-items-center bg-slate-50">
-      <div className="flex flex-col items-center gap-3">
-        <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-        <p className="text-sm font-medium text-slate-500">Checking your access…</p>
-      </div>
-    </div>
-  )
+  return <FullScreenLoader label="Checking your access…" />
 }
 
 /**

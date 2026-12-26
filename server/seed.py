@@ -1,4 +1,4 @@
-"""Apply server/sql/*.sql to the database in name order: schema, hardening, demo data.
+"""Apply server/sql/*.sql to the database in name order: schema and migrations.
 
 Every file is safe to run again (IF NOT EXISTS / ON CONFLICT DO NOTHING), so this never wipes data.
 The shared Supabase database is already set up; you only need this after someone adds a new SQL file.

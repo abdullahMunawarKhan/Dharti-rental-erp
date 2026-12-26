@@ -1,6 +1,7 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import { Outlet } from 'react-router-dom'
-import { AlertCircle, Loader2, LogOut } from 'lucide-react'
+import { AlertCircle, LogOut } from 'lucide-react'
+import Loader from '../components/Loader'
 import { supabase } from '../lib/supabase'
 import { translator } from '../i18n/farmerTranslations'
 import * as db from '../lib/farmerApi'
@@ -109,11 +110,16 @@ export default function FarmerProvider() {
     localStorage.setItem(THEME_KEY, next)
   }, [])
 
+  const signOut = useCallback(async () => {
+    if (supabase) await supabase.auth.signOut()
+    window.location.assign('/login')
+  }, [])
+
   const t = useMemo(() => translator(lang), [lang])
 
   const value = useMemo(
-    () => ({ ...data, lang, theme, setLang, setTheme, t, reload: load }),
-    [data, lang, theme, setLang, setTheme, t, load],
+    () => ({ ...data, lang, theme, setLang, setTheme, signOut, t, reload: load }),
+    [data, lang, theme, setLang, setTheme, signOut, t, load],
   )
 
   if (data.loading) return <FarmerGate loading />
@@ -136,10 +142,7 @@ function FarmerGate({ loading = false, message, onRetry }) {
     <div className="grid min-h-screen place-items-center bg-slate-50 px-6">
       <div className="w-full max-w-sm text-center">
         {loading ? (
-          <>
-            <Loader2 className="mx-auto h-7 w-7 animate-spin text-brand-600" />
-            <p className="mt-3 text-sm font-medium text-slate-500">Loading…</p>
-          </>
+          <Loader label="Loading…" />
         ) : (
           <>
             <span className="mx-auto grid h-12 w-12 place-items-center rounded-full bg-red-50 text-red-600 ring-1 ring-red-200">

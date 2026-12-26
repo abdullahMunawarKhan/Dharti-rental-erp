@@ -10,6 +10,7 @@ import {
   Users,
   Wallet,
 } from 'lucide-react'
+import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
@@ -29,7 +30,7 @@ const MODE_ICONS = { UPI: Smartphone, Cash: Banknote, Khata: Landmark }
 export default function Financials() {
   const { data, loading, error } = useApi('/admin/financials')
 
-  if (loading) return <div className="h-72 animate-pulse rounded-2xl bg-slate-100" />
+  if (loading) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader
