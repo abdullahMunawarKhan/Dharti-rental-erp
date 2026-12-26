@@ -132,6 +132,11 @@ export default function Bookings() {
     reload()
   }
 
+  async function propose(bookingId, payload) {
+    await api.post(`/bookings/${bookingId}/propose`, payload)
+    reload()
+  }
+
   // Keep the list (and any open window) on screen during a live reload.
   if (loading && !data) return <PageLoader />
   if (error || !data) {
@@ -223,7 +228,7 @@ export default function Bookings() {
                 </Td>
                 <Td className="text-right font-mono text-slate-700">{billingLabel(b)}</Td>
                 <Td>
-                  {b.status === 'draft' ? (
+                  {PENDING.includes(b.status) ? (
                     <button
                       type="button"
                       onClick={() => setAllocating(b)}
@@ -255,6 +260,7 @@ export default function Bookings() {
           booking={allocating}
           onClose={() => setAllocating(null)}
           onSubmit={allocate}
+          onPropose={propose}
         />
       ) : null}
 
@@ -439,7 +445,7 @@ function DetailRow({ icon: Icon, label, value }) {
   )
 }
 
-function AllocateModal({ booking, onClose, onSubmit }) {
+function AllocateModal({ booking, onClose, onSubmit, onPropose }) {
   const machines = useApi('/machines')
   const operators = useApi('/operators')
 
@@ -452,7 +458,8 @@ function AllocateModal({ booking, onClose, onSubmit }) {
     return toLocalInput(base)
   })
   const [hours, setHours] = useState(booking.estimated_hours ? Number(booking.estimated_hours) : 2)
-  const [saving, setSaving] = useState(false)
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(null) // 'confirm' | 'propose' while sending
   const [err, setErr] = useState(null)
 
   // Available machines of a given type, most engine hours first.
@@ -491,20 +498,24 @@ function AllocateModal({ booking, onClose, onSubmit }) {
 
   async function handleSubmit(e) {
     e.preventDefault()
-    setSaving(true)
+    // The button that was pressed: confirm now, or send this plan to the farmer's app as an offer.
+    const action = e.nativeEvent.submitter?.value === 'propose' ? 'propose' : 'confirm'
+    setSaving(action)
     setErr(null)
     try {
-      await onSubmit(booking.id, {
+      const plan = {
         start: new Date(start).toISOString(),
         hours: Number(hours),
         operator_id: Number(operatorId),
         machine_id: Number(machineId),
         implement_id: implementType ? Number(implementId) : null,
-      })
+      }
+      if (action === 'propose') await onPropose(booking.id, { ...plan, reason: reason.trim() || null })
+      else await onSubmit(booking.id, plan)
       onClose()
     } catch (e2) {
       setErr(e2?.message || 'Could not allocate resources')
-      setSaving(false)
+      setSaving(null)
     }
   }
 
@@ -620,17 +631,42 @@ function AllocateModal({ booking, onClose, onSubmit }) {
             </Field>
           </div>
 
+          <Field label="Message to the farmer (if you send it as an offer)">
+            <input
+              type="text"
+              maxLength={200}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Why the day, time or machine is different"
+              className={inputClass}
+            />
+          </Field>
+
+          {booking.status === 'awaiting_farmer' ? (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              An offer is waiting for the farmer&apos;s answer. Confirm only if they agreed on the phone.
+            </p>
+          ) : null}
+
           {err ? (
             <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{err}</p>
           ) : null}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
-          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={Boolean(saving)}>
             Cancel
           </Button>
-          <Button type="submit" disabled={saving || serviceUnsupported || loadingLists}>
-            {saving ? 'Allocating…' : 'Confirm allocation'}
+          <Button
+            type="submit"
+            value="propose"
+            variant="ghost"
+            disabled={Boolean(saving) || serviceUnsupported || loadingLists}
+          >
+            {saving === 'propose' ? 'Sending…' : 'Send to farmer'}
+          </Button>
+          <Button type="submit" disabled={Boolean(saving) || serviceUnsupported || loadingLists}>
+            {saving === 'confirm' ? 'Allocating…' : 'Confirm allocation'}
           </Button>
         </div>
       </form>
