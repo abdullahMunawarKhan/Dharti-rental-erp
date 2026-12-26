@@ -2,25 +2,27 @@ import { useRef, useState } from 'react'
 import { Loader2, Plus, RefreshCw, ScanLine, Upload } from 'lucide-react'
 import { api } from '../../lib/api'
 import { useLiveApi } from '../../lib/realtime'
+import { useLang } from '../../lib/i18n'
 import { formatDate } from '../../lib/format'
 import { Toggle } from '../../components/ui'
 import { Button, EmptyState, Panel, StatusPill } from '../../components/layouts/dashboard-ui'
 
 const SERVICES = [
-  { value: 'rotavator', label: 'Tractor + Rotavator' },
-  { value: 'seed_drill', label: 'Seed Drill' },
-  { value: 'harvester', label: 'Combine Harvester' },
-  { value: 'straw_reaper', label: 'Straw Reaper' },
-  { value: 'small_tool', label: 'Small Tools' },
+  { value: 'rotavator', key: 'svc.rotavator' },
+  { value: 'seed_drill', key: 'svc.seed_drill' },
+  { value: 'harvester', key: 'svc.harvester' },
+  { value: 'straw_reaper', key: 'svc.straw_reaper' },
+  { value: 'small_tool', key: 'svc.small_tool' },
 ]
 
 const MODES = [
-  { value: 'manual', label: 'Manual' },
-  { value: 'upload', label: 'Upload' },
-  { value: 'scan', label: 'Scan' },
+  { value: 'manual', key: 'intake.mode.manual' },
+  { value: 'upload', key: 'intake.mode.upload' },
+  { value: 'scan', key: 'intake.mode.scan' },
 ]
 
-const serviceLabel = (value) => SERVICES.find((s) => s.value === value)?.label ?? value
+const SERVICE_KEYS = Object.fromEntries(SERVICES.map((s) => [s.value, s.key]))
+const serviceKey = (value) => SERVICE_KEYS[value] ?? value
 
 /**
  * Live request intake for the owner console. All three channels (manual entry,
@@ -28,6 +30,7 @@ const serviceLabel = (value) => SERVICES.find((s) => s.value === value)?.label ?
  * in the queue below — and in the dashboard KPIs — without a page refresh.
  */
 export default function RequestIntake({ onCreated }) {
+  const { t } = useLang()
   const { data: requests, reload, live } = useLiveApi('/requests?limit=8', {
     tables: ['bookings'],
     pollMs: 30000,
@@ -50,11 +53,11 @@ export default function RequestIntake({ onCreated }) {
   async function submit(event) {
     event.preventDefault()
     if (needsFile && !file) {
-      setFeedback({ ok: false, text: 'Choose a photo or scanned slip first.' })
+      setFeedback({ ok: false, text: t('intake.needFile') })
       return
     }
     if (!phone.replace(/\D/g, '')) {
-      setFeedback({ ok: false, text: 'Enter the farmer’s 10-digit phone number.' })
+      setFeedback({ ok: false, text: t('intake.needPhone') })
       return
     }
     setBusy(true)
@@ -79,7 +82,7 @@ export default function RequestIntake({ onCreated }) {
           notes: notes.trim() || undefined,
         })
       }
-      setFeedback({ ok: true, text: 'Request queued — it is live on the dashboard now.' })
+      setFeedback({ ok: true, text: t('intake.ok') })
       setNotes('')
       setName('')
       setFile(null)
@@ -87,7 +90,7 @@ export default function RequestIntake({ onCreated }) {
       reload()
       onCreated?.()
     } catch (err) {
-      setFeedback({ ok: false, text: err?.message || 'Could not create the request.' })
+      setFeedback({ ok: false, text: err?.message || t('intake.fail') })
     } finally {
       setBusy(false)
     }
@@ -95,22 +98,28 @@ export default function RequestIntake({ onCreated }) {
 
   return (
     <Panel
-      title="Request Intake"
-      subtitle="Enter, upload or scan a request — it lands in the live queue instantly"
+      title={t('intake.title')}
+      subtitle={t('intake.subtitle')}
       action={
         <div className="flex items-center gap-2">
-          <StatusPill status={live ? 'available' : 'info'} label={live ? 'Live' : 'Polling'} live={live} />
-          <Button variant="ghost" size="sm" onClick={reload} aria-label="Refresh requests">
-            <RefreshCw className="h-3.5 w-3.5" /> Refresh
+          <StatusPill status={live ? 'available' : 'info'} label={live ? t('common.live') : t('common.polling')} live={live} />
+          <Button variant="ghost" size="sm" onClick={reload} aria-label={t('intake.refreshAria')}>
+            <RefreshCw className="h-3.5 w-3.5" /> {t('common.refresh')}
           </Button>
         </div>
       }
     >
       <form onSubmit={submit} className="space-y-3">
-        <Toggle options={MODES} value={mode} onChange={setMode} size="sm" full />
+        <Toggle
+          options={MODES.map((m) => ({ value: m.value, label: t(m.key) }))}
+          value={mode}
+          onChange={setMode}
+          size="sm"
+          full
+        />
 
         <div className="grid gap-3 sm:grid-cols-2">
-          <Field label="Service">
+          <Field label={t('intake.service')}>
             <select
               value={service}
               onChange={(e) => setService(e.target.value)}
@@ -118,12 +127,12 @@ export default function RequestIntake({ onCreated }) {
             >
               {SERVICES.map((s) => (
                 <option key={s.value} value={s.value}>
-                  {s.label}
+                  {t(s.key)}
                 </option>
               ))}
             </select>
           </Field>
-          <Field label="Preferred date">
+          <Field label={t('intake.preferredDate')}>
             <input
               type="date"
               value={date}
@@ -131,29 +140,29 @@ export default function RequestIntake({ onCreated }) {
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-brand-400 focus:outline-none"
             />
           </Field>
-          <Field label="Farmer phone">
+          <Field label={t('intake.farmerPhone')}>
             <input
               type="tel"
               inputMode="numeric"
-              placeholder="10-digit mobile"
+              placeholder={t('intake.phonePlaceholder')}
               value={phone}
               onChange={(e) => setPhone(e.target.value)}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 font-mono text-sm text-slate-700 focus:border-brand-400 focus:outline-none"
             />
           </Field>
-          <Field label="Farmer name (new numbers only)">
+          <Field label={t('intake.farmerName')}>
             <input
               type="text"
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="Optional"
+              placeholder={t('intake.optional')}
               className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-brand-400 focus:outline-none"
             />
           </Field>
         </div>
 
         {needsFile ? (
-          <Field label={mode === 'scan' ? 'Scanned slip (photo or PDF)' : 'Attach photo / voice note'}>
+          <Field label={mode === 'scan' ? t('intake.scanFile') : t('intake.attach')}>
             <input
               ref={fileRef}
               type="file"
@@ -164,12 +173,12 @@ export default function RequestIntake({ onCreated }) {
           </Field>
         ) : null}
 
-        <Field label="Notes">
+        <Field label={t('intake.notes')}>
           <input
             type="text"
             value={notes}
             onChange={(e) => setNotes(e.target.value)}
-            placeholder="What the farmer asked for"
+            placeholder={t('intake.notesPlaceholder')}
             className="w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 focus:border-brand-400 focus:outline-none"
           />
         </Field>
@@ -177,7 +186,7 @@ export default function RequestIntake({ onCreated }) {
         <div className="flex flex-wrap items-center gap-3">
           <Button type="submit" variant="primary" size="md" disabled={busy}>
             {busy ? <Loader2 className="h-4 w-4 animate-spin" /> : mode === 'scan' ? <ScanLine className="h-4 w-4" /> : mode === 'upload' ? <Upload className="h-4 w-4" /> : <Plus className="h-4 w-4" />}
-            {mode === 'manual' ? 'Add request' : mode === 'upload' ? 'Upload request' : 'Scan request'}
+            {mode === 'manual' ? t('intake.add') : mode === 'upload' ? t('intake.upload') : t('intake.scan')}
           </Button>
           {feedback ? (
             <span className={`text-xs font-semibold ${feedback.ok ? 'text-emerald-700' : 'text-red-600'}`}>
@@ -189,25 +198,25 @@ export default function RequestIntake({ onCreated }) {
 
       <div className="mt-5 border-t border-slate-100 pt-4">
         <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
-          Latest requests
+          {t('intake.latest')}
         </p>
         {rows.length === 0 ? (
-          <EmptyState title="No requests yet" hint="Create one above — it will show up here live." />
+          <EmptyState title={t('intake.empty')} hint={t('intake.emptyHint')} />
         ) : (
           <ul className="divide-y divide-slate-100">
             {rows.map((r) => (
               <li key={r.id} className="flex items-center justify-between gap-3 py-2.5 first:pt-0 last:pb-0">
                 <div className="min-w-0">
                   <p className="truncate text-sm font-semibold text-slate-800">
-                    {r.farmer_name || 'Unnamed farmer'}
+                    {r.farmer_name || t('intake.unnamed')}
                     <span className="ml-2 font-mono text-xs font-normal text-slate-400">{r.farmer_phone}</span>
                   </p>
                   <p className="text-xs text-slate-500">
-                    {serviceLabel(r.service)} · {r.intake} · {formatDate(r.createdAt, { withTime: true })}
+                    {t(serviceKey(r.service))} · {r.intake} · {formatDate(r.createdAt, { withTime: true })}
                   </p>
                 </div>
                 <div className="flex shrink-0 items-center gap-2">
-                  {r.photoPath ? <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">file</span> : null}
+                  {r.photoPath ? <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[10px] font-semibold text-slate-500">{t('intake.file')}</span> : null}
                   <StatusPill status={r.status} />
                 </div>
               </li>
