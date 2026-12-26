@@ -9,6 +9,7 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react'
+import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
@@ -24,7 +25,7 @@ export default function Reports() {
   const { data, loading, error } = useApi('/admin/reports')
   const [copied, setCopied] = useState(false)
 
-  if (loading) return <div className="h-72 animate-pulse rounded-2xl bg-slate-100" />
+  if (loading) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader

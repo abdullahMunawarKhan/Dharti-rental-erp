@@ -10,6 +10,7 @@ import {
   Smartphone,
 } from 'lucide-react'
 import { dashboardPathForRole, isSupabaseConfigured, supabase, toE164 } from '../lib/supabase'
+import Loader from '../components/Loader'
 
 const OTP_LENGTH = 6
 
@@ -170,9 +171,8 @@ export default function Login() {
 
         <div className="my-auto w-full rounded-2xl border border-slate-200 bg-white p-6 shadow-[0_1px_2px_rgba(15,23,42,0.04)] sm:p-7">
           {checking ? (
-            <div className="flex flex-col items-center gap-3 py-10">
-              <Loader2 className="h-6 w-6 animate-spin text-brand-600" />
-              <p className="text-sm font-medium text-slate-500">Checking your session…</p>
+            <div className="flex flex-col items-center py-6">
+              <Loader label="Checking your session…" />
             </div>
           ) : blocked ? (
             <BlockedRole role={blocked.role} onSignOut={signOut} />

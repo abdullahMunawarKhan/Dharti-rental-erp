@@ -1,13 +1,14 @@
+from datetime import datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 
 from ..db import get_db
-from ..models import Farmer, FarmerField, Village
+from ..models import ACTIVE, Booking, Farmer, FarmerField, Village
 from ..security import number_key, require
 
 router = APIRouter(prefix="/farmers", tags=["farmers"], dependencies=[Depends(require("owner", "staff"))])
@@ -52,10 +53,19 @@ class FarmerOut(BaseModel):
     group_name: str | None
     preferred_lang: str
     has_login: bool = False
+    created_at: datetime
 
 
 class FarmerDetail(FarmerOut):
     fields: list[FieldOut] = []
+
+
+class FarmerCard(FarmerDetail):
+    """A farmer who has booked, with a rolled-up booking summary."""
+
+    bookings: int = 0
+    open_bookings: int = 0
+    last_booking_at: datetime | None = None
 
 
 def out(farmer: Farmer, detail: bool = False) -> FarmerOut:
@@ -70,6 +80,36 @@ def out(farmer: Farmer, detail: bool = False) -> FarmerOut:
 @router.get("", response_model=list[FarmerOut])
 def list_farmers(db: Session = Depends(get_db)):
     return [out(f) for f in db.scalars(select(Farmer).order_by(Farmer.name)).all()]
+
+
+@router.get("/booked", response_model=list[FarmerCard])
+def farmers_with_bookings(db: Session = Depends(get_db)):
+    """Farmers who have at least one booking with the agency, most recent first."""
+    agg = (
+        select(
+            Booking.farmer_id.label("farmer_id"),
+            func.count().label("bookings"),
+            func.count(case((Booking.status.in_(ACTIVE), 1))).label("open_bookings"),
+            func.max(Booking.created_at).label("last_booking_at"),
+        )
+        .where(Booking.farmer_id.is_not(None))
+        .group_by(Booking.farmer_id)
+        .subquery()
+    )
+    rows = db.execute(
+        select(Farmer, agg.c.bookings, agg.c.open_bookings, agg.c.last_booking_at)
+        .join(agg, agg.c.farmer_id == Farmer.id)
+        .options(selectinload(Farmer.fields))
+        .order_by(agg.c.last_booking_at.desc())
+    ).all()
+    cards = []
+    for farmer, bookings, open_bookings, last_at in rows:
+        card = FarmerCard(**out(farmer, detail=True).model_dump())
+        card.bookings = bookings
+        card.open_bookings = open_bookings
+        card.last_booking_at = last_at
+        cards.append(card)
+    return cards
 
 
 @router.get("/{farmer_id}", response_model=FarmerDetail)

@@ -5,17 +5,17 @@ gives the outstanding khata balance as `due_paise`). Reads go through FastAPI, w
 table owner (bypasses RLS). This router is strictly additive: it only reads, and never changes the
 schema in models.py or 001_schema.sql.
 """
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 from sqlalchemy import func, select, text
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import ACTIVE, Booking, Machine, Village
+from ..models import ACTIVE, Booking, Machine, Operator, Village
 from ..models_ops import Breakdown, DieselLog, Invoice, Payment, Repair, SparePart, ToolRental
 from ..security import require
 
@@ -233,4 +233,142 @@ def dashboard(db: Session = Depends(get_db)):
         ),
         by_machine=by_machine,
         by_village=by_village,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Dispatch board — live trips, resource stats and the allocation queue.
+# ---------------------------------------------------------------------------
+
+class DispatchTripOut(BaseModel):
+    """A booking currently holding a machine (confirmed = scheduled, in_progress = running)."""
+    booking_id: int
+    service: str
+    status: str
+    farmer_id: int | None
+    farmer_name: str | None
+    village_name: str | None
+    machine_name: str | None
+    implement_name: str | None
+    operator_name: str | None
+    dispatch_at: datetime | None
+    scheduled_start: datetime | None
+    scheduled_end: datetime | None
+    estimated_acres: Decimal | None
+    estimated_hours: Decimal | None
+    billing_quantity: Decimal | None
+
+
+class DispatchMachineOut(BaseModel):
+    id: int
+    name: str
+    type: str
+    status: str
+    engine_hours: Decimal
+
+
+class DispatchPendingOut(BaseModel):
+    """A booking still waiting for a machine + operator."""
+    booking_id: int
+    service: str
+    status: str
+    farmer_name: str | None
+    village_name: str | None
+    preferred_date: date | None
+    billing_quantity: Decimal | None
+    created_at: datetime
+
+
+class DispatchKpisOut(BaseModel):
+    available: int
+    on_job: int
+    under_repair: int
+    unassigned: int
+
+
+class DispatchOut(BaseModel):
+    generated_at: datetime
+    kpis: DispatchKpisOut
+    trips: list[DispatchTripOut]
+    available_resources: list[DispatchMachineOut]
+    under_repair: list[DispatchMachineOut]
+    pending: list[DispatchPendingOut]
+
+
+def _machine(m: Machine) -> DispatchMachineOut:
+    return DispatchMachineOut(id=m.id, name=m.name, type=m.type, status=m.status, engine_hours=m.engine_hours)
+
+
+@router.get("/dispatch", response_model=DispatchOut)
+def dispatch(db: Session = Depends(get_db)):
+    """Real-time dispatch board: running/confirmed trips, live resource stats, available
+    resources and the unassigned request queue. Everything is read straight from the tables."""
+    implement = aliased(Machine)
+    operator = aliased(Operator)
+    machine = aliased(Machine)
+
+    trip_rows = db.execute(
+        select(Booking, machine.name, implement.name, operator.name)
+        .outerjoin(machine, machine.id == Booking.machine_id)
+        .outerjoin(implement, implement.id == Booking.implement_id)
+        .outerjoin(operator, operator.id == Booking.operator_id)
+        .where(Booking.status.in_(ACTIVE))
+        .order_by(Booking.scheduled_start, Booking.id)
+    ).all()
+    trips = [
+        DispatchTripOut(
+            booking_id=b.id,
+            service=b.service,
+            status=b.status,
+            farmer_id=b.farmer_id,
+            farmer_name=b.farmer.name if b.farmer else None,
+            village_name=b.village.name if b.village else None,
+            machine_name=machine_name,
+            implement_name=implement_name,
+            operator_name=operator_name,
+            dispatch_at=b.dispatch_at,
+            scheduled_start=b.scheduled_start,
+            scheduled_end=b.scheduled_end,
+            estimated_acres=b.estimated_acres,
+            estimated_hours=b.estimated_hours,
+            billing_quantity=b.billing_quantity,
+        )
+        for b, machine_name, implement_name, operator_name in trip_rows
+    ]
+
+    # Resources: everything registered in the fleet, split by status.
+    machines = db.scalars(select(Machine).order_by(Machine.type, Machine.name)).all()
+    available = [_machine(m) for m in machines if m.status == "available"]
+    under_repair = [_machine(m) for m in machines if m.status == "under_repair"]
+
+    # Unassigned: requests still waiting for a machine + operator, oldest first.
+    pending_rows = db.scalars(
+        select(Booking).where(Booking.status.in_(("draft", "awaiting_farmer"))).order_by(Booking.created_at)
+    ).all()
+    pending = [
+        DispatchPendingOut(
+            booking_id=b.id,
+            service=b.service,
+            status=b.status,
+            farmer_name=b.farmer.name if b.farmer else None,
+            village_name=b.village.name if b.village else None,
+            preferred_date=b.preferred_date,
+            billing_quantity=b.billing_quantity,
+            created_at=b.created_at,
+        )
+        for b in pending_rows
+    ]
+
+    return DispatchOut(
+        generated_at=datetime.now(timezone.utc),
+        kpis=DispatchKpisOut(
+            available=len(available),
+            on_job=len(trips),
+            under_repair=len(under_repair),
+            unassigned=len(pending),
+        ),
+        trips=trips,
+        available_resources=available,
+        under_repair=under_repair,
+        pending=pending,
     )

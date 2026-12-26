@@ -48,7 +48,7 @@ const dict = {
 
     'services.title': 'Rental Services & Pricing',
     'services.subtitle':
-      'Transparent, GST-exempt farm machine hire with live availability across the village cluster.',
+      'Transparent, GST-exempt farm machine hire across the village cluster.',
     'services.gst': 'GST-exempt',
     'services.straw':
       'Straw Reaper — available on request for residue management; pricing shared per village cluster.',
@@ -122,7 +122,7 @@ const dict = {
 
     'services.title': 'किराया सेवाएं और दाम',
     'services.subtitle':
-      'पारदर्शी, GST-मुक्त कृषि मशीन किराया — पूरे विलेज क्लस्टर में लाइव उपलब्धता के साथ।',
+      'पारदर्शी, GST-मुक्त कृषि मशीन किराया — पूरे विलेज क्लस्टर में उपलब्ध।',
     'services.gst': 'GST-मुक्त',
     'services.straw':
       'स्ट्रॉ रीपर — अवशेष प्रबंधन के लिए अनुरोध पर उपलब्ध; दाम विलेज क्लस्टर अनुसार तय।',
