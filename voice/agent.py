@@ -1,6 +1,7 @@
 """Farmer booking agent for Dharti Agri Rentals (adapted from Unveil's agent.py).
 
-A farmer calls -> Gnani STT -> LLM -> Gnani TTS. The server says whether the number is a known farmer.
+A farmer calls -> STT (Deepgram via LiveKit Inference, or Gnani: STT_PROVIDER) -> LLM -> Gnani TTS.
+The server says whether the number is a known farmer.
 save_booking sends a draft to the server; staff confirm it there.
 
 Run from voice/:  python agent.py dev
@@ -14,12 +15,13 @@ from pathlib import Path
 
 from livekit import api as lk_api
 from livekit import rtc
-from livekit.agents import (Agent, AgentSession, JobContext, JobProcess, RunContext, TurnHandlingOptions,
-                            WorkerOptions, cli, function_tool, inference, llm, room_io)
+from livekit.agents import (Agent, AgentSession, JobContext, JobProcess, RunContext, STTContextOptions,
+                            TurnHandlingOptions, WorkerOptions, cli, function_tool, inference, llm, room_io)
 from livekit.plugins import gnani, noise_cancellation, silero
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gnani_v3  # noqa: E402
+from keyterms import KEYTERMS  # noqa: E402
 from server_link import ServerLink  # noqa: E402
 from unveil.config import Config  # noqa: E402
 
@@ -95,6 +97,19 @@ class BookingAgent(Agent):
         await self.on_end()
 
 
+def build_stt(cfg: Config):
+    """Speech-to-text chosen by STT_PROVIDER. Returns (stt, keyterms for the session)."""
+    if cfg.stt_provider == "gnani":
+        gnani_v3.install(cfg.stt_model)
+        return gnani.STT(api_key=cfg.gnani_key, language=cfg.stt_language, sample_rate=cfg.sample_rate,
+                         format="transcribe"), []
+    if cfg.stt_provider == "deepgram":
+        # LiveKit Inference: same LiveKit keys and billing, no Deepgram account. 8 kHz = phone audio as is.
+        return inference.STT(model=cfg.deepgram_model, language=cfg.deepgram_language,
+                             sample_rate=cfg.sample_rate), KEYTERMS
+    raise SystemExit(f"STT_PROVIDER must be deepgram or gnani, not {cfg.stt_provider!r}")
+
+
 def prewarm(proc: JobProcess):
     proc.userdata["vad"] = silero.VAD.load(min_silence_duration=0.35, activation_threshold=0.55)
 
@@ -133,10 +148,11 @@ async def entrypoint(ctx: JobContext):
             log.warning("could not hang up: %s", e)
         ctx.shutdown("call ended")
 
-    gnani_v3.install(cfg.stt_model)
+    stt, keyterms = build_stt(cfg)
+    log.info("speech-to-text: %s", cfg.stt_provider)
     session = AgentSession(
-        stt=gnani.STT(api_key=cfg.gnani_key, language=cfg.stt_language, sample_rate=cfg.sample_rate,
-                      format="transcribe"),
+        stt=stt,
+        stt_context_options=STTContextOptions(keyterms=keyterms) if keyterms else None,
         tts=gnani.TTS(api_key=cfg.gnani_key, model=cfg.tts_model, voice=cfg.tts_voice, language="auto",
                       sample_rate=cfg.sample_rate),
         llm=inference.LLM(cfg.lk_models[0], extra_kwargs={"max_completion_tokens": 200, "temperature": 0.3}),
