@@ -8,14 +8,14 @@ from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel
-from sqlalchemy import func, select, text
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import Booking, Call, Farmer, Machine, Profile, Village
-from ..models_ops import DieselLog, Invoice, Repair, SpareUsage
+from ..models import ACTIVE, Booking, Call, Farmer, Machine, Operator, Profile, Village
+from ..models_ops import Breakdown, DieselLog, Invoice, JobLog, Payment, Repair, SparePart, SpareUsage
 from ..security import require
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -390,4 +390,447 @@ def admin_dashboard(
         khataDues=khata_dues,
         emis=emis,
         subsidy=subsidy,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: GET /admin/financials
+# ---------------------------------------------------------------------------
+
+SERVICE_LABELS = {
+    "rotavator": "Tractor + Rotavator",
+    "seed_drill": "Seed Drill",
+    "harvester": "Combine Harvester",
+    "straw_reaper": "Straw Reaper",
+    "small_tool": "Small Tools",
+}
+
+
+class FinancialSummaryOut(BaseModel):
+    invoiced: int
+    collected: int
+    outstanding: int
+    payroll: int
+
+
+class FinancialInvoiceOut(BaseModel):
+    id: str
+    farmer: str
+    village: str
+    service: str
+    basis: str
+    amount: int
+    mode: str
+    status: str
+    date: str
+
+
+class PaymentModeOut(BaseModel):
+    mode: str
+    count: int
+    amount: int
+
+
+class PayrollOut(BaseModel):
+    id: str
+    name: str
+    role: str
+    shift: str
+    jobs: int
+    rate: int
+    overtime: int
+    net: int
+    status: str
+
+
+class AdminFinancialsOut(BaseModel):
+    summary: FinancialSummaryOut
+    invoices: list[FinancialInvoiceOut]
+    modes: list[PaymentModeOut]
+    payroll: list[PayrollOut]
+
+
+def _basis(service, *, hours, acres, tool_days) -> str:
+    """The 'what the bill is for' cell: hours, acres or rental days, whichever the service uses."""
+    if service == "small_tool":
+        if not tool_days:
+            return "—"
+        return "1 day" if round(tool_days) == 1 else f"{tool_days:g} days"
+    if service == "rotavator" and hours is not None:
+        return f"{hours:g} hrs"
+    if acres is not None:
+        return f"{acres:g} acres"
+    if hours is not None:
+        return f"{hours:g} hrs"
+    return "—"
+
+
+@router.get("/financials", response_model=AdminFinancialsOut)
+def admin_financials(
+    user: Profile = Depends(require("owner", "staff")),
+    db: Session = Depends(get_db),
+):
+    now_ist = datetime.now(IST)
+    _today, _start_today, _start_week, start_month = _ist_bounds(now_ist)
+
+    invoiced = _int(
+        db.scalar(
+            select(func.coalesce(func.sum(Invoice.amount_paise), 0)).where(Invoice.created_at >= start_month)
+        )
+    )
+    collected = _int(
+        db.scalar(
+            select(func.coalesce(func.sum(Payment.amount_paise), 0)).where(Payment.paid_at >= start_month)
+        )
+    )
+    outstanding = _int(db.scalar(text(f"SELECT COALESCE(SUM(due_paise), 0) FROM {BALANCES}")))
+
+    # Payroll: operator hours logged this month x their hourly rate (there is no payroll table).
+    payroll_rows = db.execute(
+        select(
+            Operator.id,
+            Operator.name,
+            Operator.hourly_rate_paise,
+            func.count(JobLog.id),
+            func.coalesce(
+                func.sum(func.coalesce(JobLog.end_hours, JobLog.start_hours) - JobLog.start_hours), 0
+            ),
+        )
+        .select_from(Operator)
+        .outerjoin(JobLog, and_(JobLog.operator_id == Operator.id, JobLog.started_at >= start_month))
+        .group_by(Operator.id)
+        .order_by(Operator.name)
+    ).all()
+    payroll = []
+    payroll_total = 0
+    for oid, name, rate, jobs, hours in payroll_rows:
+        net = int(round(float(hours or 0) * _int(rate)))
+        payroll_total += net
+        payroll.append(
+            PayrollOut(
+                id=f"OP-{oid:02d}",
+                name=name,
+                role="Operator",
+                shift="Day",
+                jobs=_int(jobs),
+                rate=_int(rate),
+                overtime=0,
+                net=net,
+                status="due",
+            )
+        )
+
+    # Invoices with the farmer, village, service, billed basis and paid-to-date.
+    inv_rows = db.execute(
+        text(
+            "SELECT i.id AS inv_id, f.name AS farmer, COALESCE(vl.name, '—') AS village, "
+            "b.service AS service, b.estimated_hours, b.estimated_acres, "
+            "j.start_hours, j.end_hours, j.area_acres, "
+            "i.amount_paise, i.created_at, i.tool_rental_id, "
+            "tr.out_at, tr.due_at, COALESCE(pay.paid, 0) AS paid "
+            "FROM public.invoices i "
+            "JOIN public.farmers f ON f.id = i.farmer_id "
+            "LEFT JOIN public.bookings b ON b.id = i.booking_id "
+            "LEFT JOIN public.villages vl ON vl.id = COALESCE(b.village_id, f.village_id) "
+            "LEFT JOIN public.job_logs j ON j.booking_id = i.booking_id "
+            "LEFT JOIN public.tool_rentals tr ON tr.id = i.tool_rental_id "
+            "LEFT JOIN (SELECT invoice_id, SUM(amount_paise) AS paid FROM public.payments "
+            "           GROUP BY invoice_id) pay ON pay.invoice_id = i.id "
+            "ORDER BY i.created_at DESC LIMIT 50"
+        )
+    ).mappings().all()
+
+    dominant: dict[int, tuple[str, int]] = {}
+    for inv_id, method, amount in db.execute(
+        select(Payment.invoice_id, Payment.method, func.sum(Payment.amount_paise))
+        .group_by(Payment.invoice_id, Payment.method)
+    ).all():
+        if inv_id not in dominant or _int(amount) > dominant[inv_id][1]:
+            dominant[inv_id] = (method, _int(amount))
+
+    invoices = []
+    khata_count = 0
+    khata_amount = 0
+    for r in inv_rows:
+        amount = _int(r["amount_paise"])
+        paid = _int(r["paid"])
+        due = amount - paid
+        status = "paid" if due <= 0 else ("partial" if paid > 0 else "unpaid")
+        method = dominant.get(r["inv_id"])
+        mode = "UPI" if (method and method[0] == "upi") else ("Cash" if method else "Khata")
+
+        service = r["service"] or ("small_tool" if r["tool_rental_id"] is not None else None)
+        hours = None
+        if r["start_hours"] is not None and r["end_hours"] is not None:
+            hours = float(r["end_hours"]) - float(r["start_hours"])
+        elif r["estimated_hours"] is not None:
+            hours = float(r["estimated_hours"])
+        acres = r["area_acres"] if r["area_acres"] is not None else r["estimated_acres"]
+        acres = float(acres) if acres is not None else None
+        tool_days = None
+        if r["out_at"] is not None and r["due_at"] is not None:
+            tool_days = max(1, (r["due_at"] - r["out_at"]).days)
+
+        invoices.append(
+            FinancialInvoiceOut(
+                id=f"INV-{r['created_at'].astimezone(IST):%y%m}-{r['inv_id']:03d}",
+                farmer=r["farmer"],
+                village=r["village"],
+                service=SERVICE_LABELS.get(service, (service or "Service").replace("_", " ").title()),
+                basis=_basis(service, hours=hours, acres=acres, tool_days=tool_days),
+                amount=amount,
+                mode=mode,
+                status=status,
+                date=r["created_at"].astimezone(IST).date().isoformat(),
+            )
+        )
+        if due > 0:
+            khata_count += 1
+            khata_amount += due
+
+    # Cash / UPI / Khata split this month.
+    def _mode_total(method: str) -> tuple[int, int]:
+        count, amount = db.execute(
+            select(func.count(), func.coalesce(func.sum(Payment.amount_paise), 0))
+            .where(Payment.method == method, Payment.paid_at >= start_month)
+        ).one()
+        return _int(count), _int(amount)
+
+    upi_count, upi_amount = _mode_total("upi")
+    cash_count, cash_amount = _mode_total("cash")
+    modes = [
+        PaymentModeOut(mode="UPI", count=upi_count, amount=upi_amount),
+        PaymentModeOut(mode="Cash", count=cash_count, amount=cash_amount),
+        PaymentModeOut(mode="Khata", count=khata_count, amount=khata_amount),
+    ]
+
+    return AdminFinancialsOut(
+        summary=FinancialSummaryOut(
+            invoiced=invoiced, collected=collected, outstanding=outstanding, payroll=payroll_total
+        ),
+        invoices=invoices,
+        modes=modes,
+        payroll=payroll,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 3: GET /admin/fleet-health
+# ---------------------------------------------------------------------------
+
+SERVICE_SOON_HOURS = 20  # flag a machine within this many engine hours of its next service
+
+
+class BreakdownRowOut(BaseModel):
+    id: str
+    machine: str
+    issue: str
+    reportedBy: str
+    at: str
+    priority: str
+    status: str
+    queuedFarmers: int
+
+
+class ServiceRowOut(BaseModel):
+    id: str
+    machine: str
+    dueAt: float
+    current: float
+    overdueHrs: float
+    status: str
+
+
+class SpareRowOut(BaseModel):
+    id: str
+    part: str
+    stock: int
+    minStock: int
+    status: str
+
+
+class DieselAnomalyOut(BaseModel):
+    id: str
+    machine: str
+    expectedL: float
+    actualL: float
+    variance: str
+    at: str
+    status: str
+
+
+class ReassignOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+    from_: str = Field(alias="from")  # "from" is a Python keyword; serialised back to "from"
+    to: str
+    queuedFarmers: int
+
+
+class AdminFleetHealthOut(BaseModel):
+    breakdowns: list[BreakdownRowOut]
+    serviceDue: list[ServiceRowOut]
+    spares: list[SpareRowOut]
+    dieselAnomalies: list[DieselAnomalyOut]
+    reassign: ReassignOut
+
+
+def _priority(queued: int) -> str:
+    if queued >= 2:
+        return "high"
+    return "medium" if queued == 1 else "low"
+
+
+@router.get("/fleet-health", response_model=AdminFleetHealthOut)
+def admin_fleet_health(
+    user: Profile = Depends(require("owner", "staff")),
+    db: Session = Depends(get_db),
+):
+    active_by_machine = dict(
+        db.execute(
+            select(Booking.machine_id, func.count())
+            .where(Booking.status.in_(ACTIVE), Booking.machine_id.is_not(None))
+            .group_by(Booking.machine_id)
+        ).all()
+    )
+
+    # Open breakdowns first (most recent on top), then recently resolved ones.
+    bd_rows = db.execute(
+        select(Breakdown, Machine)
+        .join(Machine, Machine.id == Breakdown.machine_id)
+        .order_by(Breakdown.resolved_at.is_(None).desc(), Breakdown.reported_at.desc())
+        .limit(20)
+    ).all()
+
+    reporter_ids = [bd.reported_by for bd, _machine in bd_rows if bd.reported_by is not None]
+    reporters = (
+        {p.id: p for p in db.scalars(select(Profile).where(Profile.id.in_(reporter_ids))).all()}
+        if reporter_ids
+        else {}
+    )
+
+    breakdowns = []
+    for bd, machine in bd_rows:
+        if bd.resolved_at is not None:
+            status, queued = "resolved", 0
+        else:
+            status = "under_repair" if machine.status == "under_repair" else "breakdown"
+            queued = _int(active_by_machine.get(machine.id, 0))
+        reporter = reporters.get(bd.reported_by)
+        reported_by = "Staff"
+        if reporter is not None:
+            reported_by = f"Operator — {reporter.name}" if reporter.role == "operator" else reporter.name
+        breakdowns.append(
+            BreakdownRowOut(
+                id=f"BR-{bd.id:02d}",
+                machine=machine.name,
+                issue=bd.note,
+                reportedBy=reported_by,
+                at=bd.reported_at.astimezone(IST).isoformat(),
+                priority=_priority(queued),
+                status=status,
+                queuedFarmers=queued,
+            )
+        )
+
+    service_due = []
+    for m in db.scalars(
+        select(Machine)
+        .where(Machine.has_engine.is_(True))
+        .order_by(Machine.engine_hours - Machine.next_service_hours)
+    ).all():
+        current = float(m.engine_hours or 0)
+        due_at = float(m.next_service_hours or 0)
+        remaining = due_at - current
+        status = "overdue" if remaining <= 0 else ("due" if remaining <= SERVICE_SOON_HOURS else "ok")
+        service_due.append(
+            ServiceRowOut(
+                id=f"SD-{m.id:02d}",
+                machine=m.name,
+                dueAt=due_at,
+                current=current,
+                overdueHrs=round(max(0.0, current - due_at), 1),
+                status=status,
+            )
+        )
+
+    spares = [
+        SpareRowOut(
+            id=f"SP-{s.id:02d}",
+            part=s.name,
+            stock=s.stock,
+            minStock=s.min_stock,
+            status="reorder" if s.stock <= s.min_stock else "ok",
+        )
+        for s in db.scalars(select(SparePart).order_by(SparePart.name)).all()
+    ]
+
+    # Diesel anomalies: recent logs vs the machine's usual litres/hour.
+    hours_expr = JobLog.end_hours - JobLog.start_hours
+    avg_by_machine = {
+        machine_id: float(avg)
+        for machine_id, avg in db.execute(
+            select(DieselLog.machine_id, func.avg(DieselLog.litres / hours_expr))
+            .join(JobLog, JobLog.booking_id == DieselLog.booking_id)
+            .where(JobLog.end_hours.is_not(None), hours_expr > 0)
+            .group_by(DieselLog.machine_id)
+        ).all()
+        if avg is not None
+    }
+    try:
+        anomaly_factor = float(setting(db, "diesel_anomaly_factor"))
+    except KeyError:
+        anomaly_factor = 1.5
+    machine_names = {m.id: m.name for m in db.scalars(select(Machine)).all()}
+
+    recent_logs = db.scalars(select(DieselLog).order_by(DieselLog.logged_at.desc()).limit(20)).all()
+    log_booking_ids = [log.booking_id for log in recent_logs if log.booking_id is not None]
+    log_jobs = (
+        {j.booking_id: j for j in db.scalars(select(JobLog).where(JobLog.booking_id.in_(log_booking_ids))).all()}
+        if log_booking_ids
+        else {}
+    )
+
+    diesel_anomalies = []
+    for log in recent_logs:
+        avg = avg_by_machine.get(log.machine_id)
+        job = log_jobs.get(log.booking_id)
+        if avg is None or job is None or job.end_hours is None:
+            continue
+        hours = float(job.end_hours - job.start_hours)
+        expected = avg * hours
+        if hours <= 0 or expected <= 0:
+            continue
+        actual = float(log.litres)
+        pct = round((actual - expected) / expected * 100)
+        diesel_anomalies.append(
+            DieselAnomalyOut(
+                id=f"DA-{log.id:02d}",
+                machine=machine_names.get(log.machine_id, f"Machine {log.machine_id}"),
+                expectedL=round(expected, 1),
+                actualL=round(actual, 1),
+                variance=f"{'+' if pct >= 0 else '-'}{abs(pct)}%",
+                at=log.logged_at.astimezone(IST).date().isoformat(),
+                status="pending" if actual > anomaly_factor * expected else "ok",
+            )
+        )
+
+    # Bulk reassign cue: the open breakdown with the most farmers queued behind it.
+    open_rows = [(m, _int(active_by_machine.get(m.id, 0))) for bd, m in bd_rows if bd.resolved_at is None]
+    if open_rows:
+        machine, queued = max(open_rows, key=lambda pair: pair[1])
+        alt = db.scalars(
+            select(Machine)
+            .where(Machine.type == machine.type, Machine.id != machine.id, Machine.status == "available")
+            .order_by(Machine.id)
+        ).first()
+        reassign = ReassignOut(from_=machine.name, to=alt.name if alt else "—", queuedFarmers=queued)
+    else:
+        reassign = ReassignOut(from_="—", to="—", queuedFarmers=0)
+
+    return AdminFleetHealthOut(
+        breakdowns=breakdowns,
+        serviceDue=service_due,
+        spares=spares,
+        dieselAnomalies=diesel_anomalies,
+        reassign=reassign,
     )
