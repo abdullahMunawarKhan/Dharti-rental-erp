@@ -1,3 +1,4 @@
+import uuid
 from datetime import date, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..db import get_db
-from ..models import Booking, Machine, User
+from ..models import Booking, Machine, Profile
 from ..security import require
 
 router = APIRouter(prefix="/bookings", tags=["bookings"], dependencies=[Depends(require("owner", "staff"))])
@@ -32,7 +33,7 @@ class BookingIn(BaseModel):
 class ConfirmIn(BaseModel):
     start: AwareDatetime
     hours: float = Field(gt=0, le=14)
-    operator_id: int
+    operator_id: uuid.UUID
     tractor_id: int | None = None
     implement_id: int | None = None
 
@@ -48,7 +49,7 @@ class BookingOut(BaseModel):
     details: dict
     tractor_id: int | None
     implement_id: int | None
-    operator_id: int | None
+    operator_id: uuid.UUID | None
     created_at: datetime
 
 
@@ -93,7 +94,7 @@ def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
     needs_tractor, implement = NEEDS[booking.service]
     check_machine(db, body.tractor_id, "tractor" if needs_tractor else None)
     check_machine(db, body.implement_id, implement)
-    operator = db.get(User, body.operator_id)
+    operator = db.get(Profile, body.operator_id)
     if not operator or operator.role != "operator":
         raise HTTPException(422, "Choose an operator")
 

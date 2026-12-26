@@ -1,23 +1,22 @@
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel
-from sqlalchemy import select
-from sqlalchemy.orm import Session
+import uuid
 
-from ..db import get_db
-from ..models import User
-from ..security import check_password, make_token, number_key
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel
+
+from ..models import Profile
+from ..security import get_current_profile
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 
-class Login(BaseModel):
+class MeOut(BaseModel):
+    id: uuid.UUID
+    name: str
     phone: str
-    password: str
+    role: str
 
 
-@router.post("/login")
-def login(body: Login, db: Session = Depends(get_db)):
-    user = db.scalar(select(User).where(User.phone == number_key(body.phone)))
-    if not user or not check_password(body.password, user.password_hash):
-        raise HTTPException(401, "Wrong phone or password")
-    return {"token": make_token(user), "role": user.role, "name": user.name}
+@router.get("/me", response_model=MeOut)
+def me(profile: Profile = Depends(get_current_profile)):
+    """Who the caller is, straight from the Supabase token. Logins happen in web/ via Phone OTP."""
+    return {"id": profile.id, "name": profile.name, "phone": profile.phone, "role": profile.role}

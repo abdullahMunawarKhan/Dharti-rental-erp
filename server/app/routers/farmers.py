@@ -29,6 +29,8 @@ def list_farmers(db: Session = Depends(get_db)):
 
 @router.post("", response_model=FarmerOut, status_code=201)
 def add_farmer(body: FarmerIn, db: Session = Depends(get_db)):
+    # farmers.phone is stored as the last 10 digits (farmers_phone_check);
+    # profiles.phone stays E.164 (+91...) — see the Signup flow in web/.
     phone = number_key(body.phone)
     if not phone:
         raise HTTPException(422, "Phone needs 10 digits")

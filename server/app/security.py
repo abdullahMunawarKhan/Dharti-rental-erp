@@ -1,19 +1,28 @@
-import hashlib
-import hmac
-import os
 import re
-from datetime import datetime, timedelta, timezone
+import uuid
+from functools import lru_cache
 
 import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jwt import PyJWKClient
 from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import User
+from .models import Profile
 
 bearer = HTTPBearer()
+
+JWKS_URL = f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
+ASYMMETRIC = ("RS256", "ES256")
+AUDIENCE = "authenticated"
+
+
+@lru_cache(maxsize=1)
+def _jwks_client() -> PyJWKClient:
+    """One client for the process, so PyJWKClient's key cache is shared across requests."""
+    return PyJWKClient(JWKS_URL, cache_keys=True)
 
 
 def number_key(number: str | None) -> str:
@@ -22,31 +31,38 @@ def number_key(number: str | None) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
-def hash_password(password: str, salt: bytes | None = None) -> str:
-    salt = salt or os.urandom(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
-    return f"{salt.hex()}${digest.hex()}"
+def decode_supabase_token(token: str) -> dict:
+    """Verify a Supabase access token against the project's JWKS (or the legacy HS256 secret)."""
+    try:
+        alg = jwt.get_unverified_header(token).get("alg", "")
+        if alg in ASYMMETRIC:
+            key = _jwks_client().get_signing_key_from_jwt(token).key
+        elif alg == "HS256" and settings.supabase_jwt_secret:
+            key = settings.supabase_jwt_secret
+        else:
+            raise HTTPException(401, "Unsupported token algorithm")
+        return jwt.decode(token, key, algorithms=[alg], audience=AUDIENCE)
+    except jwt.PyJWTError:
+        raise HTTPException(401, "Invalid or expired token")
 
 
-def check_password(password: str, stored: str) -> bool:
-    salt = bytes.fromhex(stored.split("$")[0])
-    return hmac.compare_digest(hash_password(password, salt), stored)
-
-
-def make_token(user: User) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(hours=48)
-    return jwt.encode({"sub": str(user.id), "exp": exp}, settings.jwt_secret, algorithm="HS256")
+def get_current_profile(credentials: HTTPAuthorizationCredentials = Depends(bearer),
+                        db: Session = Depends(get_db)) -> Profile:
+    payload = decode_supabase_token(credentials.credentials)
+    try:
+        sub = uuid.UUID(str(payload["sub"]))
+    except (KeyError, ValueError):
+        raise HTTPException(401, "Token has no valid subject")
+    profile = db.get(Profile, sub)
+    if not profile:
+        raise HTTPException(403, "No profile for this account")
+    return profile
 
 
 def require(*roles: str):
-    def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)) -> User:
-        try:
-            uid = int(jwt.decode(cred.credentials, settings.jwt_secret, algorithms=["HS256"])["sub"])
-        except (jwt.PyJWTError, KeyError, ValueError):
-            raise HTTPException(401, "Invalid or expired token")
-        user = db.get(User, uid)
-        if not user or user.role not in roles:
+    def current_profile(profile: Profile = Depends(get_current_profile)) -> Profile:
+        if profile.role not in roles:
             raise HTTPException(403, "Not allowed")
-        return user
+        return profile
 
-    return current_user
+    return current_profile
