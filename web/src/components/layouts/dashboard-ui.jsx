@@ -152,6 +152,7 @@ function statusMeta(status, labelOverride) {
     in_progress: ['In Progress', 'info'],
     scheduled: ['Scheduled', 'info'],
     assigned: ['Assigned', 'info'],
+    rented: ['Rented', 'info'],
     pending: ['Pending', 'pending'],
     queued: ['Queued', 'pending'],
     due: ['Due', 'pending'],

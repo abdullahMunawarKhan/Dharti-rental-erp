@@ -218,8 +218,54 @@ export function fieldFormToBody(form) {
   return body
 }
 
+/** Best-effort reverse geocode of a pin → { village, label } for the address form, or null. */
+async function detectVillage(lat, lng, villages) {
+  try {
+    const res = await fetch(
+      `https://nominatim.openstreetmap.org/reverse?format=jsonv2&addressdetails=1&lat=${lat}&lon=${lng}`,
+      { headers: { Accept: 'application/json' } },
+    )
+    if (!res.ok) return null
+    const data = await res.json()
+    const address = data?.address ?? {}
+    const places = [
+      ...Object.values(address).map((part) => String(part).toLowerCase()),
+      String(data?.display_name ?? '').toLowerCase(),
+    ]
+    const village = villages.find((v) => places.some((p) => p.includes(v.name.toLowerCase()))) ?? null
+    // The most local place name makes the best default address label.
+    const label =
+      [address.village, address.hamlet, address.suburb, address.town, address.city_district, address.city, address.county].find(
+        (part) => typeof part === 'string' && part.trim(),
+      ) ??
+      village?.name ??
+      ''
+    return { village, label: String(label).trim() }
+  } catch {
+    return null
+  }
+}
+
 export function FieldForm({ value, onChange, villages, t }) {
-  const set = (patch) => onChange({ ...value, ...patch })
+  // Live ref so an async patch merges with the *latest* form, not a stale render's props.
+  const latest = useRef(value)
+  latest.current = value
+  const set = (patch) => onChange({ ...latest.current, ...patch })
+  // '' | 'detecting' | 'notFound' — feedback while the pin is being reverse-geocoded.
+  const [villageState, setVillageState] = useState('')
+
+  async function pinLocation(lat, lng) {
+    set({ map_lat: lat, map_lng: lng })
+    setVillageState('detecting')
+    const found = await detectVillage(lat, lng, villages)
+    setVillageState(found?.village ? '' : 'notFound')
+    const patch = { map_lat: lat, map_lng: lng }
+    if (found?.village) patch.village_id = found.village.id
+    // Only auto-fill the label while the farmer hasn't typed one of their own.
+    if (found?.label && !String(latest.current.label ?? '').trim()) patch.label = found.label
+    set(patch)
+  }
+
   return (
     <div className="space-y-4">
       <Field label={t('field.label')}>
@@ -244,6 +290,14 @@ export function FieldForm({ value, onChange, villages, t }) {
             </option>
           ))}
         </select>
+        {villageState === 'detecting' ? (
+          <span className="mt-1 block text-xs text-slate-400">{t('field.detectingVillage')}</span>
+        ) : null}
+        {villageState === 'notFound' ? (
+          <span className="mt-1 block text-xs text-amber-600 dark:text-amber-400">
+            {t('field.villageNotFound')}
+          </span>
+        ) : null}
       </Field>
 
       <Field label={t('field.area')}>
@@ -280,24 +334,11 @@ export function FieldForm({ value, onChange, villages, t }) {
         </div>
       </Field>
 
-      <Field label={t('field.crop')}>
-        <select
-          value={value.crop ?? ''}
-          onChange={(e) => set({ crop: e.target.value || null })}
-          className={inputCls}
-        >
-          <option value="">—</option>
-          <option value="soybean">{t('field.crop.soybean')}</option>
-          <option value="wheat">{t('field.crop.wheat')}</option>
-          <option value="other">{t('field.crop.other')}</option>
-        </select>
-      </Field>
-
       <Field label={t('field.location')}>
         <MapPicker
           lat={value.map_lat}
           lng={value.map_lng}
-          onChange={(lat, lng) => set({ map_lat: lat, map_lng: lng })}
+          onChange={pinLocation}
           t={t}
         />
       </Field>

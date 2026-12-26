@@ -4,7 +4,9 @@ import { supabase } from './supabase'
 /**
  * Thin fetch wrapper around the Dharti backend.
  *
- *  - Base URL comes from VITE_API_URL (default http://localhost:8000).
+ *  - Base URL: VITE_API_URL if set; otherwise in dev we call the same origin
+ *    under `/api`, which vite.config.js proxies to the FastAPI server (this
+ *    avoids CORS and localhost IPv4-vs-IPv6 mismatches).
  *  - Every call carries the Supabase session token as `Authorization: Bearer …`
  *    so the FastAPI `require(...)` guard can check `profiles.role`.
  *  - If the backend is unreachable (or not yet built), it transparently falls
@@ -13,9 +15,9 @@ import { supabase } from './supabase'
  * All monetary figures in the mock data are INTEGER PAISE (₹1,000 = 100000).
  */
 
-export const API_BASE_URL =
-  (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_URL) ||
-  'http://localhost:8000'
+const ENV = (typeof import.meta !== 'undefined' && import.meta.env) || {}
+
+export const API_BASE_URL = ENV.VITE_API_URL || (ENV.DEV ? '/api' : 'http://localhost:8000')
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
@@ -158,78 +160,6 @@ const mockDb = {
     locks: [
       { id: 'LK-01', machine: 'Seed Drill #1', conflict: 'Village Betma · 6:30 AM request', heldBy: 'Tractor #2 batch (Village X)', status: 'pending' },
       { id: 'LK-02', machine: 'Combine Harvester #2', conflict: 'Depalpur · 8:00 AM request', heldBy: 'Reassign queue from Harvester #1', status: 'pending' },
-    ],
-  },
-
-  '/manager/bookings': {
-    inbound: [
-      { id: 'C-01', name: 'Ramesh Patil', phone: '+91 98765 43210', village: 'Sanwer', at: '2026-12-26T07:42:00', need: 'Tractor + Rotavator', channel: 'Call', status: 'pending' },
-      { id: 'C-02', name: 'Sunita Bai', phone: '+91 98765 11223', village: 'Betma', at: '2026-12-26T08:15:00', need: 'Seed Drill', channel: 'Call', status: 'scheduled' },
-    ],
-    voiceNotes: [
-      { id: 'V-01', name: 'Kailash Yadav', duration: '0:42', at: '2026-12-26T08:03:00', transcript: 'Combine Harvester for 2 acres in Manpur, tomorrow morning please.', status: 'pending' },
-      { id: 'V-02', name: 'Anil Verma', duration: '0:18', at: '2026-12-25T17:50:00', transcript: 'Need small tools — battery sprayer for one day.', status: 'resolved' },
-    ],
-    missed: [
-      { id: 'M-01', name: 'Kailash Yadav', village: 'Manpur', tries: 3, at: '2026-12-26T09:03:00', status: 'pending' },
-      { id: 'M-02', name: 'Govind Singh', village: 'Depalpur', tries: 1, at: '2026-12-26T09:20:00', status: 'pending' },
-      { id: 'M-03', name: 'Ramesh Patil', village: 'Sanwer', tries: 2, at: '2026-12-26T07:42:00', status: 'resolved' },
-    ],
-    smartBatch: {
-      machineA: 'Tractor #2',
-      machineB: 'Seed Drill #1',
-      village: 'Village X',
-      finishAt: '11:00 AM',
-      saveKm: 12,
-      saveDieselL: 9,
-      saveCost: 240000,
-      farmer: 'Ramesh Patil',
-    },
-  },
-
-  '/manager/farmers': {
-    total: 1200,
-    villages: 40,
-    list: [
-      {
-        id: 'F-01', name: 'Ramesh Patil', phone: '+91 98765 43210', village: 'Sanwer', joined: '2024-06-12', status: 'active', dues: 240000,
-        fields: [
-          { khasra: 'Khasra 112/2', bigha: 7.5, acres: 4.5, crop: 'Soybean' },
-          { khasra: 'Khasra 118/1', bigha: 3.3, acres: 2.0, crop: 'Wheat' },
-        ],
-      },
-      {
-        id: 'F-02', name: 'Sunita Bai', phone: '+91 98765 11223', village: 'Betma', joined: '2025-01-04', status: 'active', dues: 90000,
-        fields: [{ khasra: 'Khasra 88/1', bigha: 3.3, acres: 2.0, crop: 'Wheat' }],
-      },
-      {
-        id: 'F-03', name: 'Kailash Yadav', phone: '+91 98765 55411', village: 'Manpur', joined: '2023-11-20', status: 'pending', dues: 0,
-        fields: [
-          { khasra: 'Khasra 45/3', bigha: 10.8, acres: 6.5, crop: 'Soybean' },
-          { khasra: 'Khasra 45/4', bigha: 5.0, acres: 3.0, crop: 'Wheat' },
-        ],
-      },
-      {
-        id: 'F-04', name: 'Govind Singh', phone: '+91 98765 77890', village: 'Depalpur', joined: '2024-09-15', status: 'active', dues: 410000,
-        fields: [{ khasra: 'Khasra 09/2', bigha: 6.7, acres: 4.0, crop: 'Soybean' }],
-      },
-    ],
-  },
-
-  '/manager/tools': {
-    dailyRate: 30000,
-    depositPerUnit: 100000,
-    lateFeePerDay: 15000,
-    items: [
-      { id: 'ST-SP-01', name: 'Battery Sprayer — 16L', category: 'Sprayer', status: 'available', holder: null, dueAt: null },
-      { id: 'ST-SP-02', name: 'Battery Sprayer — 12L', category: 'Sprayer', status: 'pending', holder: 'Anil Verma', dueAt: '2026-12-26' },
-      { id: 'ST-PU-01', name: 'Water Pump — 1.5 HP', category: 'Pump', status: 'available', holder: null, dueAt: null },
-      { id: 'ST-PU-02', name: 'Water Pump — 2 HP', category: 'Pump', status: 'available', holder: null, dueAt: null },
-    ],
-    checkouts: [
-      { id: 'CO-01', tool: 'Battery Sprayer — 12L', farmer: 'Anil Verma', village: 'Sanwer', out: '2026-12-24', due: '2026-12-26', deposit: 100000, lateDays: 0, damage: 0, status: 'pending' },
-      { id: 'CO-02', tool: 'Battery Sprayer — 16L', farmer: 'Govind Singh', village: 'Depalpur', out: '2026-12-20', due: '2026-12-22', deposit: 100000, lateDays: 2, damage: 20000, status: 'overdue' },
-      { id: 'CO-03', tool: 'Water Pump — 1.5 HP', farmer: 'Sunita Bai', village: 'Betma', out: '2026-12-18', due: '2026-12-20', deposit: 100000, lateDays: 0, damage: 0, status: 'completed' },
     ],
   },
 

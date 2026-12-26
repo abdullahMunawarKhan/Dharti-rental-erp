@@ -101,9 +101,6 @@ class Machine(Base):
     engine_hours: Mapped[Decimal] = mapped_column(server_default=text("0"))
     next_service_hours: Mapped[Decimal] = mapped_column(server_default=text("250"))
     status: Mapped[str] = mapped_column(server_default=text("'available'"))  # available | under_repair
-    loan_emi_paise: Mapped[int] = mapped_column(server_default=text("0"))
-    subsidy_percent: Mapped[Decimal] = mapped_column(server_default=text("0"))
-    subsidy_status: Mapped[str | None]
     created_at: Mapped[datetime] = created()
 
 
@@ -145,6 +142,8 @@ class Booking(Base):
     slot: Mapped[Range[datetime] | None] = mapped_column(TSTZRANGE, Computed(SLOT_SQL, persisted=True))
     estimated_acres: Mapped[Decimal | None]
     estimated_hours: Mapped[Decimal | None]
+    # ADDED: what the farmer asked for, in the service's billing unit (hours for rotavator, acres otherwise)
+    billing_quantity: Mapped[Decimal | None]
     delivery_eta_mins: Mapped[int | None]
     status: Mapped[str] = mapped_column(server_default=text("'draft'"))
     notes: Mapped[str | None]

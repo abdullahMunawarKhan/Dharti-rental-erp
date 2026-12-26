@@ -7,6 +7,7 @@ import {
   Send,
   Smartphone,
 } from 'lucide-react'
+import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
 import { formatDate } from '../../lib/format'
 import { Toggle } from '../../components/ui'
@@ -40,7 +41,7 @@ export default function OutboxAlerts() {
     [messages, filter],
   )
 
-  if (loading) return <div className="h-72 animate-pulse rounded-2xl bg-slate-100" />
+  if (loading) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader

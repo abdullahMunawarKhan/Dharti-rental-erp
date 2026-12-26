@@ -22,6 +22,20 @@ export const MACHINE_SERVICES = ['rotavator', 'seed_drill', 'harvester', 'straw_
 
 export const isMachineService = (service) => MACHINE_SERVICES.includes(service)
 
+/**
+ * The unit this service is billed in — what the farmer types alongside the
+ * quantity. `billing_quantity` on a booking is in this unit. The tractor is
+ * never billed on its own; only the service it pulls.
+ */
+export const BILLING_UNIT = {
+  rotavator: 'hour',
+  seed_drill: 'acre',
+  harvester: 'acre',
+  straw_reaper: 'acre',
+}
+
+export const billingUnit = (service) => BILLING_UNIT[service] ?? null
+
 export const SERVICE_KEY = {
   rotavator: 'book.service.rotavator',
   seed_drill: 'book.service.seed_drill',

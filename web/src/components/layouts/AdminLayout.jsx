@@ -1,4 +1,4 @@
-import { FileBarChart, LayoutDashboard, ReceiptIndianRupee, Wrench } from 'lucide-react'
+import { FileBarChart, LayoutDashboard, ReceiptIndianRupee, Wallet, Wrench } from 'lucide-react'
 import { Outlet } from 'react-router-dom'
 import { DashboardShell } from './dashboard-ui'
 
@@ -6,6 +6,7 @@ import { DashboardShell } from './dashboard-ui'
 const ADMIN_NAV = [
   { to: '/admin', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/admin/financials', label: 'Financials', icon: ReceiptIndianRupee },
+  { to: '/admin/billing', label: 'Billing & Payment', icon: Wallet },
   { to: '/admin/fleet-health', label: 'Fleet Health', icon: Wrench },
   { to: '/admin/reports', label: 'Reports', icon: FileBarChart },
 ]

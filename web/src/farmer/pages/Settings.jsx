@@ -1,6 +1,5 @@
 import { useState } from 'react'
 import { Loader2, LogOut, MapPin, Moon, Pencil, Plus, Sun, Trash2, User } from 'lucide-react'
-import { supabase } from '../../lib/supabase'
 import { farmerWrite } from '../../lib/farmerApi'
 import { useFarmer } from '../FarmerProvider'
 import {
@@ -16,7 +15,8 @@ import {
 } from '../components'
 
 export default function Settings() {
-  const { t, farmer, fields, villages, lang, setLang, theme, setTheme, reload } = useFarmer()
+  const { t, farmer, fields, villages, lang, setLang, theme, setTheme, signOut, reload } =
+    useFarmer()
   const { show, node } = useToast()
 
   const [name, setName] = useState(farmer?.name ?? '')
@@ -81,11 +81,6 @@ export default function Settings() {
     } finally {
       setBusy(false)
     }
-  }
-
-  async function signOut() {
-    if (supabase) await supabase.auth.signOut()
-    window.location.assign('/login')
   }
 
   const villageName = (id) => villages.find((v) => v.id === id)?.name ?? '—'
@@ -199,8 +194,8 @@ export default function Settings() {
         </div>
       </Card>
 
-      {/* Appearance */}
-      <Card className="p-5">
+      {/* Appearance (desktop gets this in the sidebar) */}
+      <Card className="p-5 sm:hidden">
         <h2 className="text-sm font-bold text-slate-900 dark:text-white">{t('settings.appearance')}</h2>
         <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">{t('settings.appearanceHint')}</p>
         <div className="mt-3 grid grid-cols-2 gap-2">
@@ -225,11 +220,11 @@ export default function Settings() {
         </div>
       </Card>
 
-      {/* Logout */}
+      {/* Logout (desktop gets this in the sidebar) */}
       <button
         type="button"
         onClick={signOut}
-        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm font-bold text-red-600 transition-colors hover:bg-red-50 dark:border-red-500/30 dark:bg-slate-900 dark:hover:bg-red-500/10"
+        className="inline-flex w-full items-center justify-center gap-2 rounded-xl border border-red-200 bg-white px-4 py-3 text-sm font-bold text-red-600 transition-colors hover:bg-red-50 sm:hidden dark:border-red-500/30 dark:bg-slate-900 dark:hover:bg-red-500/10"
       >
         <LogOut className="h-4 w-4" />
         {t('settings.logout')}
