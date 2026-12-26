@@ -32,6 +32,8 @@ export function dashboardPathForRole(role) {
     case 'staff':
     case 'manager':
       return '/manager'
+    case 'farmer':
+      return '/farmer'
     default:
       return null
   }

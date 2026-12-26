@@ -15,6 +15,13 @@ import Login from './pages/Login'
 import Signup from './pages/Signup'
 import AdminLayout from './components/layouts/AdminLayout'
 import ManagerLayout from './components/layouts/ManagerLayout'
+import FarmerProvider from './farmer/FarmerProvider'
+import FarmerLayout from './farmer/FarmerLayout'
+import FarmerHome from './farmer/pages/Home'
+import FarmerOnboarding from './farmer/pages/Onboarding'
+import FarmerBook from './farmer/pages/Book'
+import FarmerBookings from './farmer/pages/Bookings'
+import FarmerSettings from './farmer/pages/Settings'
 import AdminDashboard from './admin/pages/AdminDashboard'
 import Financials from './admin/pages/Financials'
 import AdminFleetHealth from './admin/pages/FleetHealth'
@@ -87,6 +94,24 @@ function App() {
             <Route path="tools" element={<SmallTools />} />
             <Route path="job-logs" element={<JobLogs />} />
             <Route path="outbox" element={<OutboxAlerts />} />
+          </Route>
+
+          {/* Farmer portal */}
+          <Route
+            path="/farmer"
+            element={
+              <ProtectedRoute allowedRoles={['farmer']}>
+                <FarmerProvider />
+              </ProtectedRoute>
+            }
+          >
+            <Route path="onboarding" element={<FarmerOnboarding />} />
+            <Route element={<FarmerLayout />}>
+              <Route index element={<FarmerHome />} />
+              <Route path="book" element={<FarmerBook />} />
+              <Route path="bookings" element={<FarmerBookings />} />
+              <Route path="settings" element={<FarmerSettings />} />
+            </Route>
           </Route>
 
           <Route path="*" element={<LandingPage />} />
