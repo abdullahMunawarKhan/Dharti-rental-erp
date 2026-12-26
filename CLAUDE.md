@@ -1,0 +1,53 @@
+# Dharti Agri Rentals: handoff
+
+Odoo x FLUX hackathon finale, 26-27 Dec 2026. Team of three: Sarthak (voice/AI, server core,
+mobile farmer app; the person working in this repo), Abdullah (job/billing/tools/Fleet Health backend),
+Sanskar (web app). Read SPEC.md and README.md first.
+Problem statement and team notes: the Notion page linked at the top of SPEC.md.
+Task briefs: docs/abdullah.md, docs/sanskar.md.
+Judges have confirmed that reusing Unveil (C:\Dev\Unveil) is allowed.
+
+## Rules
+- Never add Claude or Claude Code as a commit co-author. No Co-Authored-By line.
+- Never print or commit `.env*` files or keys.
+- The Android APK is completely new. Do not reuse Unveil's app.
+- Database, login, live updates and photos: a NEW Supabase project made for this app (SPEC.md 1a).
+  Never use Unveil's Supabase project. Never drop the shared database: schema changes go in server/sql/.
+- The Supabase secret (service role) key and DB password go only in server/.env. Apps get the publishable key only.
+
+## Done
+- server/: login with roles, farmers, draft and confirm bookings, double-booking blocked by PostgreSQL,
+  /agent/ws for the voice agent, seed.py. `python -m tests.smoke` passed on an empty seeded database
+  (tested in a cloud Linux workspace, not yet on this laptop).
+- voice/agent.py: rewritten for farmer booking (save_booking, end_call). It imports and its tools build.
+  Not yet tried on a real call.
+- voice/.env.local and server/.env are filled with keys and a shared AGENT_LINK_SECRET.
+- reference/ (git-ignored): Unveil's bridge.py, guard.py, instructions.py, brain.py.
+
+## Not done
+0. Move to Supabase (decided 26 Dec): user creates a new Supabase project and fills server/.env. Then rework
+   security.py to verify Supabase tokens (JWKS) and map auth_id -> users.role; seed.py creates Auth users via the
+   Admin API; add server/sql/ runner, RLS policies, realtime publication, job-photos bucket; update tests.smoke and
+   README. The current code still uses its own JWT login and local PostgreSQL.
+1. Run server and agent on this laptop (see README.md and voice/README.md). Do not overwrite server/.env.
+2. Point the phone number: LiveKit Cloud dashboard -> SIP dispatch rule "Unveil calls" -> agent name
+   `agri-booking`. NOT switched yet. Do not run Unveil's livekit-sip.sh again. Then make a test call.
+3. Create the GitHub repo and add teammates. No git init has been done.
+4. Job logs, diesel, billing, payments, tool rentals, Fleet Health (breakdowns, repairs, spares,
+   diesel anomalies), dashboard API. Owner: Abdullah.
+5. web/ = app for the rental business (owner, staff, operator). Owner: Sanskar.
+   android/ = app for farmers, then operator screens. Owner: Sarthak. React Native + Expo suggested.
+   Both apps accept every role. See SPEC.md sections 5 and 6.
+6. Farmer login (phone + PIN, role `farmer`) and `/me/*` endpoints. The mobile app is blocked on these. Owner: Sarthak.
+7. New booking status `awaiting_farmer` (staff proposed a change; farmer accepts or rejects).
+8. Smart batching suggestion (needs `villages.cluster_id`) and outbound callbacks for missed calls (adapt guard.py).
+9. Seed the 40 villages near Indore, with clusters. seed.py has none yet.
+10. If time: weather and government advisories per village.
+11. Oracle deploy (later): check free memory and disk first. Server address and SSH key: see CLAUDE.local.md
+   (not in Git). Unveil is not important now, so its resources may be used for this app.
+
+## Known gaps in the skeleton
+- Village from a call is kept in booking details only; no Village or Field rows are created yet.
+- small_tool calls create a draft, but bookings.py cannot confirm it. Build tool rentals for that.
+- No migrations yet: create_all only adds missing tables. On the shared Supabase database, never drop;
+  use re-runnable SQL files in server/sql/ (to be added).
