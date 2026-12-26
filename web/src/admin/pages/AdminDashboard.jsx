@@ -156,62 +156,70 @@ export default function AdminDashboard() {
             </span>
           }
         >
-          <ul className="space-y-3.5">
-            {khataDues.map((v) => (
-              <li key={v.village}>
-                <div className="flex items-center justify-between gap-3 text-sm">
-                  <span className="font-semibold text-slate-700">{v.village}</span>
-                  <span className="font-mono font-semibold text-slate-900">
-                    {paiseToRupees(v.amount)}
-                  </span>
-                </div>
-                <div className="mt-1.5 flex items-center gap-3">
-                  <Bar pct={(v.amount / maxVillageDue) * 100} tone="pending" height="h-1.5" />
-                  <span className="shrink-0 text-[11px] text-slate-400">
-                    {v.farmers} farmers · {v.ageDays}d
-                  </span>
-                </div>
-              </li>
-            ))}
-          </ul>
+          {khataDues.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-400">No pending khata dues.</p>
+          ) : (
+            <ul className="space-y-3.5">
+              {khataDues.map((v) => (
+                <li key={v.village}>
+                  <div className="flex items-center justify-between gap-3 text-sm">
+                    <span className="font-semibold text-slate-700">{v.village}</span>
+                    <span className="font-mono font-semibold text-slate-900">
+                      {paiseToRupees(v.amount)}
+                    </span>
+                  </div>
+                  <div className="mt-1.5 flex items-center gap-3">
+                    <Bar pct={(v.amount / maxVillageDue) * 100} tone="pending" height="h-1.5" />
+                    <span className="shrink-0 text-[11px] text-slate-400">
+                      {v.farmers} farmers · {v.ageDays}d
+                    </span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </Panel>
 
         <Panel title="Machine EMIs" subtitle="Loan schedule & payment status">
-          <ul className="divide-y divide-slate-100">
-            {emis.map((e) => (
-              <li key={e.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-slate-800">{e.name}</p>
-                  <p className="text-xs text-slate-400">
-                    Due {formatDate(e.dueAt)} · <span className="font-mono">{e.id}</span>
-                  </p>
-                </div>
-                <div className="flex shrink-0 items-center gap-3">
-                  <span className="font-mono text-sm font-semibold text-slate-900">
-                    {paiseToRupees(e.amount)}
-                  </span>
-                  <StatusPill status={e.status} />
-                </div>
-              </li>
-            ))}
-          </ul>
+          {emis.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-400">No active machine EMIs.</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {emis.map((e) => (
+                <li key={e.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-800">{e.name}</p>
+                    <p className="text-xs text-slate-400">
+                      Due {formatDate(e.dueAt)} · <span className="font-mono">{e.id}</span>
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="font-mono text-sm font-semibold text-slate-900">
+                      {paiseToRupees(e.amount)}
+                    </span>
+                    <StatusPill status={e.status} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
         </Panel>
       </div>
 
       {/* Subsidy */}
       <Panel
-        title="40% Harvester Subsidy"
+        title={`${subsidy.percent}% Harvester Subsidy`}
         subtitle={`${subsidy.scheme} — ${subsidy.machine}`}
-        action={<StatusPill status="ok" label="40% sanctioned" />}
+        action={<StatusPill status={subsidy.percent > 0 ? 'ok' : 'info'} label={`${subsidy.percent}% sanctioned`} />}
       >
         <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
           <div>
             <div className="mb-2 flex items-end justify-between">
               <span className="font-mono text-2xl font-extrabold text-slate-900">
-                {paiseToRupees(subsidy.sanctioned)}
+                {subsidy.sanctioned > 0 ? paiseToRupees(subsidy.sanctioned) : `${subsidy.percent}%`}
               </span>
               <span className="text-xs font-semibold text-slate-500">
-                of {paiseToRupees(subsidy.total)} machine cost
+                {subsidy.total > 0 ? `of ${paiseToRupees(subsidy.total)} machine cost` : 'of machine cost'}
               </span>
             </div>
             <Bar pct={subsidy.percent} tone="brand" />
