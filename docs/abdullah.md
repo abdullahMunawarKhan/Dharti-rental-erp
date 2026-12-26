@@ -43,9 +43,11 @@ uvicorn app.main:app --reload
 API docs: http://localhost:8000/docs. Never commit `.env`. The Supabase secret key stays in `server/.env`,
 never in the web or mobile app.
 
-Sarthak is moving the server onto Supabase right now (schema, Supabase login, seed). Until he says it is done,
-the code in `server/` still uses its own login and local tables. You can start reading the schema and writing
-your routes and models now.
+The server already runs on Supabase (login, schema, demo data). In Swagger, call `POST /auth/login` with staff
+`9000000002` / `demo1234`, then "Authorize" with the token. `python -m tests.smoke` checks everything works; it
+creates its own test data and deletes it afterwards. Copy its style for `tests/money.py`.
+Note: the Supabase project is in Tokyo, so each database round trip is slow (~100+ ms). Keep queries per request
+few (load what you need in one query, avoid loops of queries).
 
 ## 2. How the code works (copy these patterns)
 

@@ -1,28 +1,23 @@
-"""Demo users and machines. Run once from server/: python seed.py"""
-from fastapi.testclient import TestClient
-from sqlalchemy import select
+"""Apply server/sql/*.sql to the database in name order: schema, hardening, demo data.
 
-from app.db import SessionLocal
-from app.main import app
-from app.models import Machine, User
-from app.security import hash_password
+Every file is safe to run again (IF NOT EXISTS / ON CONFLICT DO NOTHING), so this never wipes data.
+The shared Supabase database is already set up; you only need this after someone adds a new SQL file.
+Run from server/:  python seed.py
+"""
+from pathlib import Path
+
+import psycopg
+
+from app.config import settings
 
 
-def seed():
-    with TestClient(app):  # creates the tables
-        pass
-    with SessionLocal() as db:
-        if db.scalar(select(User)):
-            print("already seeded")
-            return
-        people = [("Owner", "9000000001", "owner"), ("Staff", "9000000002", "staff")]
-        people += [(f"Operator {n}", f"90000001{n:02d}", "operator") for n in range(1, 11)]
-        db.add_all(User(name=n, phone=p, role=r, password_hash=hash_password("demo1234")) for n, p, r in people)
-        fleet = {"tractor": 8, "seed_drill": 5, "harvester": 2, "straw_reaper": 2}
-        db.add_all(Machine(type=t, name=f"{t}-{n}") for t, count in fleet.items() for n in range(1, count + 1))
-        db.commit()
-        print("seeded: owner 9000000001, staff 9000000002, password demo1234")
+def main() -> None:
+    url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, autocommit=True) as conn:
+        for path in sorted((Path(__file__).parent / "sql").glob("*.sql")):
+            conn.execute(path.read_text(encoding="utf-8"))
+            print("applied", path.name)
 
 
 if __name__ == "__main__":
-    seed()
+    main()

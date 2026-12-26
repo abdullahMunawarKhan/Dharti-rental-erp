@@ -3,5 +3,5 @@ uvicorn[standard]
 sqlalchemy>=2
 psycopg[binary]
 pydantic-settings
-pyjwt
+pyjwt[crypto]
 httpx

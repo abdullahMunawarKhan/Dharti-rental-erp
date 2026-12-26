@@ -58,8 +58,8 @@ uvicorn app.main:app --reload
 All endpoints with request/response shapes: http://localhost:8000/docs. Don't run `seed.py`: the shared database
 is seeded once. Never commit `.env`.
 
-Sarthak is moving the server onto Supabase right now. Until he says it is done, login still goes through the old
-`POST /auth/login`. Build the screens now; switching the login is a small change.
+The server already runs on Supabase. Two ways to log in, both give the same token: supabase-js (below, preferred,
+it refreshes the token) or `POST /auth/login` `{phone, password}` → `{token, role, name}`.
 
 ## 2. Things every screen must follow
 
@@ -90,10 +90,10 @@ response, then plug in the real endpoint when it lands. Confirm the shape with i
 
 | # | Screen | Endpoints | Backend owner | Ready? |
 |---|---|---|---|---|
-| 1 | Login | Supabase Auth, `GET /auth/me` | Sarthak | being moved to Supabase |
-| 2 | Farmers: list, add, fields | `GET /farmers`, `POST /farmers` | Sarthak | ✅ (moving to the new schema) |
+| 1 | Login | Supabase Auth, `GET /auth/me` | Sarthak | ✅ |
+| 2 | Farmers: list, add, fields | `GET /farmers`, `GET /farmers/{id}`, `POST /farmers`, `POST /farmers/{id}/fields`, `GET /villages` | Sarthak | ✅ |
 | 3 | Bookings queue + confirm | `GET /bookings`, `POST /bookings`, `POST /bookings/{id}/confirm`, `GET /machines`, `GET /operators` | Sarthak / Abdullah | bookings ✅, machines/operators soon |
-| 4 | Schedule by date | `GET /schedule?date=` | Sarthak | no |
+| 4 | Schedule by date | `GET /schedule?date=YYYY-MM-DD` | Sarthak | ✅ |
 | 5 | Calls ("call back needed") | `GET /calls`, `POST /calls/{id}/callback` | Sarthak | no |
 | 6 | Job log (staff records for the operator) | `POST /jobs/{id}/start`, `/finish`, `/farmer-confirm` | Abdullah | no |
 | 7 | Khata: invoices and payments | `GET /invoices`, `POST /payments` | Abdullah | no |
@@ -102,7 +102,7 @@ response, then plug in the real endpoint when it lands. Confirm the shape with i
 | 10 | Fleet Health | `GET /fleet/health`, `POST /machines/{id}/breakdown`, `POST /breakdowns/{id}/reassign`, `GET /spares` | Abdullah | no |
 | 11 | Owner dashboard | `GET /dashboard` | Abdullah | no |
 | 12 | Propose change, smart batching card | `POST /bookings/{id}/propose`, `GET /bookings/{id}/batch-suggestion` | Sarthak | no |
-| 13 | Settings (rates, late charge, diesel price) | `GET /settings`, `PUT /settings/{key}` | Sarthak | no (later) |
+| 13 | Settings (rates, late charge, diesel price) | `GET /settings`, `PUT /settings/{key}` (owner) | Sarthak | ✅ |
 
 ### Details
 

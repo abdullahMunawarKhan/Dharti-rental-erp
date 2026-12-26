@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Leaf, Menu, PhoneCall, X } from 'lucide-react'
+import { Link, useNavigate } from 'react-router-dom'
+import { LayoutDashboard, Leaf, LogIn, LogOut, Menu, PhoneCall, X } from 'lucide-react'
 import { useLang } from '../lib/i18n'
+import { dashboardPathForRole, supabase } from '../lib/supabase'
 import { Container } from './ui'
 
 const links = [
@@ -67,8 +69,11 @@ function Brand({ onNavigate }) {
 
 export default function Navbar() {
   const { t } = useLang()
+  const navigate = useNavigate()
   const [scrolled, setScrolled] = useState(false)
   const [open, setOpen] = useState(false)
+  const [session, setSession] = useState(null)
+  const [role, setRole] = useState(null)
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8)
@@ -77,7 +82,46 @@ export default function Navbar() {
     return () => window.removeEventListener('scroll', onScroll)
   }, [])
 
+  // Track the Supabase session so the CTA can switch between Login and
+  // Go to Dashboard.
+  useEffect(() => {
+    if (!supabase) return
+    let active = true
+
+    async function loadRole(userId) {
+      const { data } = await supabase.from('profiles').select('role').eq('id', userId).single()
+      if (active) setRole(data?.role ?? null)
+    }
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return
+      setSession(data?.session ?? null)
+      if (data?.session?.user) loadRole(data.session.user.id)
+    })
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, next) => {
+      setSession(next ?? null)
+      if (next?.user) loadRole(next.user.id)
+      else setRole(null)
+    })
+
+    return () => {
+      active = false
+      sub?.subscription?.unsubscribe()
+    }
+  }, [])
+
   const close = () => setOpen(false)
+  const signedIn = Boolean(session)
+  const dashboardPath = dashboardPathForRole(role)
+
+  async function signOut() {
+    if (supabase) await supabase.auth.signOut()
+    setSession(null)
+    setRole(null)
+    close()
+    navigate('/login', { replace: true })
+  }
 
   return (
     <header
@@ -87,16 +131,16 @@ export default function Navbar() {
           : 'border-transparent bg-white/60 backdrop-blur-md'
       }`}
     >
-      <Container>
-        <nav className="flex h-16 items-center justify-between gap-4">
+      <Container className="max-w-[1400px]">
+        <nav className="flex h-16 items-center justify-between gap-3">
           <Brand onNavigate={close} />
 
-          <ul className="hidden items-center gap-0.5 lg:flex">
+          <ul className="hidden items-center gap-0.5 xl:flex">
             {links.map((link) => (
               <li key={link.href}>
                 <a
                   href={link.href}
-                  className="rounded-lg px-3 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-brand-700"
+                  className="whitespace-nowrap rounded-lg px-2.5 py-2 text-sm font-medium text-slate-600 transition-colors hover:bg-slate-50 hover:text-brand-700"
                 >
                   {t(link.key)}
                 </a>
@@ -104,18 +148,47 @@ export default function Navbar() {
             ))}
           </ul>
 
-          <div className="hidden items-center gap-3 lg:flex">
+          <div className="hidden items-center gap-2 xl:flex">
             <LangToggle />
-            <a
-              href="#top"
-              className="inline-flex items-center gap-2 rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700"
-            >
-              <PhoneCall className="h-4 w-4" />
-              {t('nav.demo')}
-            </a>
+            {signedIn ? (
+              <>
+                <Link
+                  to={dashboardPath ?? '/'}
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700"
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  Go to Dashboard
+                </Link>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-500 transition-colors hover:text-slate-800"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <>
+                <a
+                  href="#top"
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full border border-slate-200 px-4 py-2 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50"
+                >
+                  <PhoneCall className="h-4 w-4" />
+                  {t('nav.demo')}
+                </a>
+                <Link
+                  to="/login"
+                  className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700"
+                >
+                  <LogIn className="h-4 w-4" />
+                  Login
+                </Link>
+              </>
+            )}
           </div>
 
-          <div className="flex items-center gap-2 lg:hidden">
+          <div className="flex items-center gap-2 xl:hidden">
             <LangToggle size="sm" />
             <button
               type="button"
@@ -131,7 +204,7 @@ export default function Navbar() {
       </Container>
 
       {open ? (
-        <div className="border-t border-slate-200 bg-white lg:hidden">
+        <div className="border-t border-slate-200 bg-white xl:hidden">
           <Container className="py-3">
             <ul className="grid gap-1">
               {links.map((link) => (
@@ -146,14 +219,45 @@ export default function Navbar() {
                 </li>
               ))}
             </ul>
-            <a
-              href="#top"
-              onClick={close}
-              className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white"
-            >
-              <PhoneCall className="h-4 w-4" />
-              {t('nav.demo')}
-            </a>
+            {signedIn ? (
+              <>
+                <Link
+                  to={dashboardPath ?? '/'}
+                  onClick={close}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white"
+                >
+                  <LayoutDashboard className="h-4 w-4" />
+                  Go to Dashboard
+                </Link>
+                <button
+                  type="button"
+                  onClick={signOut}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
+                >
+                  <LogOut className="h-4 w-4" />
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <>
+                <Link
+                  to="/login"
+                  onClick={close}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white"
+                >
+                  <LogIn className="h-4 w-4" />
+                  Login
+                </Link>
+                <a
+                  href="#top"
+                  onClick={close}
+                  className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
+                >
+                  <PhoneCall className="h-4 w-4" />
+                  {t('nav.demo')}
+                </a>
+              </>
+            )}
           </Container>
         </div>
       ) : null}
