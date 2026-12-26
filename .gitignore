@@ -24,3 +24,7 @@ voice/data/
 reference/
 .github/modernize/
 .qodo/
+
+# Local installers / binaries
+*.exe
+web/TRAE-Setup-x64.exe
