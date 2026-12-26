@@ -30,6 +30,8 @@ cd android
 # result: app/build/outputs/apk/release/app-release.apk
 ```
 
+After changing only `.env.local`, first run `./gradlew :app:createBundleReleaseJsAndAssets --rerun`, or the APK keeps the old values.
+
 If the build stops with `ninja: error: mkdir(...)`, the paths are too long for Windows: put `ninja.exe` 1.12 or newer
 (from the ninja-build releases on GitHub) in `android/.tools/` and add `-I ../long-paths.gradle` to the gradlew command.
 
