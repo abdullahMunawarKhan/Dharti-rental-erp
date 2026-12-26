@@ -1,6 +1,7 @@
 """The voice agent's link (adapted from Unveil's bridge.py). One WebSocket per phone call.
 
-The call is saved as soon as it connects, so a dropped call is never lost. A "booking" event becomes a draft.
+The call is saved as soon as it connects, so a dropped call is never lost: a call that ends without a booking
+becomes "callback_needed" (shown to staff, and the owner can call back). A "booking" event becomes a draft.
 """
 import asyncio
 import hmac
@@ -9,12 +10,13 @@ import logging
 from datetime import date, datetime, timezone
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from ..config import settings
 from ..db import SessionLocal
-from ..models import Booking, Call, Farmer
+from ..models import Booking, Call, Farmer, Village
 from ..security import number_key
+from .bookings import SERVICES
 
 router = APIRouter()
 log = logging.getLogger("agri.agent")
@@ -27,7 +29,7 @@ def open_call(hello: dict) -> tuple[int, str | None]:
             phone = number_key(hello.get("caller_number"))
             farmer = db.scalar(select(Farmer).where(Farmer.phone == phone)) if phone else None
             call = Call(room=hello["room"], phone=phone or "unknown", farmer_id=farmer.id if farmer else None,
-                        transcript=[])
+                        direction=hello.get("direction") or "in", transcript=[])
             db.add(call)
             db.commit()
         farmer = db.get(Farmer, call.farmer_id) if call.farmer_id else None
@@ -46,35 +48,52 @@ def add_lines(call_id: int, lines: list[dict]) -> None:
         db.commit()
 
 
+def find_village(db, name: str | None) -> Village | None:
+    name = (name or "").strip()
+    return db.scalar(select(Village).where(func.lower(Village.name) == name.lower())) if name else None
+
+
 def save_draft(call_id: int, data: dict) -> None:
-    """One draft per call. Saving again replaces it, unless staff already confirmed it."""
+    """One draft per call. Saving again replaces it, unless staff already acted on it."""
+    service = str(data.get("service") or "")
+    if service not in SERVICES:
+        log.warning("call %s: booking with unknown service %r ignored", call_id, service)
+        return
     with SessionLocal() as db:
         call = db.get(Call, call_id, with_for_update=True)
         booking = db.scalar(select(Booking).where(Booking.call_id == call_id))
         if booking and booking.status != "draft":
             return
+        village = find_village(db, data.get("village"))
         if not call.farmer_id and data.get("name") and number_key(call.phone):
             farmer = db.scalar(select(Farmer).where(Farmer.phone == call.phone))
             if not farmer:  # first booking: register them, so they never have to repeat it
-                farmer = Farmer(name=str(data["name"])[:80], phone=call.phone)
+                farmer = Farmer(name=str(data["name"]).strip()[:80], phone=call.phone,
+                                village_id=village.id if village else None)
                 db.add(farmer)
                 db.flush()
             call.farmer_id = farmer.id
-        booking = booking or Booking(call_id=call_id, source="voice", farmer_id=call.farmer_id)
+        farmer = db.get(Farmer, call.farmer_id) if call.farmer_id else None
+        booking = booking or Booking(call_id=call_id, source="call" if call.direction == "in" else "missed_call")
         booking.farmer_id = call.farmer_id
-        booking.service = str(data.get("service") or "unknown")[:40]
-        booking.details = data
+        booking.service = service
+        booking.details = data  # what the caller said, unverified: staff check it before confirming
+        booking.village_id = village.id if village else (farmer.village_id if farmer else None)
         try:
             booking.preferred_date = date.fromisoformat(str(data.get("preferred_date")))
         except ValueError:
             booking.preferred_date = None
+        call.status = "booked"
         db.add(booking)
         db.commit()
 
 
 def end_call(call_id: int) -> None:
     with SessionLocal() as db:
-        db.get(Call, call_id).ended_at = datetime.now(timezone.utc)
+        call = db.get(Call, call_id)
+        call.ended_at = datetime.now(timezone.utc)
+        if call.status == "live":
+            call.status = "callback_needed"
         db.commit()
 
 
@@ -85,6 +104,7 @@ async def agent_link(ws: WebSocket):
         await ws.close(code=1008)
         return
     await ws.accept()
+    call_id = None
     try:
         hello = json.loads(await ws.receive_text())
         if hello.get("type") != "hello" or not hello.get("room"):

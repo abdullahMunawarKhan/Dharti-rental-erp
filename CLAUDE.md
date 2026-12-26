@@ -30,13 +30,15 @@ Judges have confirmed that reusing Unveil (C:\Dev\Unveil) is allowed.
   Logins and RLS tested over the public API. Security advisor: clean.
 - GitHub: https://github.com/abdullahMunawarKhan/Dharti-rental-erp, work on branch `sarthak`.
 
+- Server on Supabase (26 Dec): server/.env filled (DATABASE_URL session pooler, SUPABASE_URL, SUPABASE_SECRET_KEY).
+  security.py verifies Supabase tokens via JWKS (ES256, 60 s leeway: this laptop's clock lags) and reads the role
+  from profiles. Routes: /auth/login|me|farmer-signup, /villages, /settings, /farmers (+fields), /bookings
+  (+confirm with travel time and under-repair check), /schedule, /agent/ws (calls + drafts, callback_needed).
+  No create_all; seed.py applies server/sql/*.sql. `python -m tests.smoke` passes on Supabase and cleans up.
+  Supabase region is Tokyo (ap-northeast-1): each DB round trip from India is slow.
+
 ## Not done
-0. Server code onto Supabase: user fills server/.env (DATABASE_URL session pooler, SUPABASE_URL,
-   SUPABASE_SECRET_KEY). Then: security.py verifies Supabase tokens (JWKS) and maps profiles.id -> role;
-   models.py maps the new tables (profiles, operators, bookings.machine_id/slot/dispatch_at...); drop create_all;
-   /auth/me and /auth/farmer-signup (Admin API); agent_ws writes calls + bookings; update tests.smoke and README.
-   The current server code still uses its own JWT login and the old local tables.
-1. Run server and agent on this laptop (see README.md and voice/README.md). Do not overwrite server/.env.
+1. Run the voice agent on this laptop (see voice/README.md) against the server. Do not overwrite server/.env.
 2. Point the phone number: LiveKit Cloud dashboard -> SIP dispatch rule "Unveil calls" -> agent name
    `agri-booking`. NOT switched yet. Do not run Unveil's livekit-sip.sh again. Then make a test call.
 3. Open a PR from `sarthak` into `main` (schema files). On main, 13 dashboard files sit in root src/
@@ -47,7 +49,7 @@ Judges have confirmed that reusing Unveil (C:\Dev\Unveil) is allowed.
 5. web/ = app for the rental business (owner, staff, operator). Owner: Sanskar.
    android/ = app for farmers, then operator screens. Owner: Sarthak. React Native + Expo suggested.
    Both apps accept every role. See SPEC.md sections 5 and 6.
-6. Farmer login (phone + PIN, role `farmer`) and `/me/*` endpoints. The mobile app is blocked on these. Owner: Sarthak.
+6. `/me/*` endpoints for the mobile app (farmer login itself is done: /auth/farmer-signup). Owner: Sarthak.
 7. New booking status `awaiting_farmer` (staff proposed a change; farmer accepts or rejects).
 8. Smart batching suggestion (needs `villages.cluster_id`) and outbound callbacks for missed calls (adapt guard.py).
 9. Village names in 010_seed_demo.sql are a demo list; replace with Dharti's real 40 when known.
