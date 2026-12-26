@@ -16,6 +16,7 @@ import {
 import { PageLoader } from '../../components/Loader'
 import { api, useApi } from '../../lib/api'
 import { formatDate } from '../../lib/format'
+import { useLiveReload } from '../../lib/live'
 import { Toggle } from '../../components/ui'
 import TripBillingModal from '../../components/TripBillingModal'
 import {
@@ -69,6 +70,16 @@ function billingLabel(booking) {
   return `${Number(booking.billing_quantity)} ${BILLING_UNIT[booking.service] ?? ''}`.trim()
 }
 
+/** Field size: the confirmed acres, else what the farmer said on the phone ("3 bigha"), or "—". */
+function fieldSizeLabel(booking) {
+  if (booking.estimated_acres) return `${Number(booking.estimated_acres)}`
+  const { field_size: size, field_unit: unit } = booking.details ?? {}
+  if (!(Number(size) > 0)) return '—'
+  return unit === 'acre' ? `${Number(size)}` : `${Number(size)} ${unit ?? ''}`.trim()
+}
+
+const FROM_PHONE = ['call', 'missed_call']
+
 /** Booking status -> [label, pill tone]. Tones are ones StatusPill already resolves. */
 const STATUS_META = {
   draft: ['Draft', 'pending'],
@@ -94,6 +105,7 @@ const GROUP = { pending: PENDING, active: ACTIVE, finished: FINISHED }
 
 export default function Bookings() {
   const { data, loading, error, reload } = useApi('/bookings')
+  useLiveReload('bookings', reload)
   const [tab, setTab] = useState('all')
   const [allocating, setAllocating] = useState(null) // booking whose allocate modal is open
   const [viewing, setViewing] = useState(null) // confirmed booking whose details modal is open
@@ -120,7 +132,8 @@ export default function Bookings() {
     reload()
   }
 
-  if (loading) return <PageLoader />
+  // Keep the list (and any open window) on screen during a live reload.
+  if (loading && !data) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader
@@ -186,15 +199,27 @@ export default function Bookings() {
                     <UserRound className="h-3.5 w-3.5 text-slate-400" />
                     {b.farmer_name ?? `Farmer #${b.farmer_id ?? '—'}`}
                   </span>
-                  <span className="text-xs text-slate-400">BK-{b.id}</span>
+                  <span className="flex items-center gap-1.5 text-xs text-slate-400">
+                    BK-{b.id}
+                    {FROM_PHONE.includes(b.source) ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-brand-50 px-1.5 py-0.5 font-semibold text-brand-700">
+                        <PhoneIncoming className="h-3 w-3" /> Phone call
+                      </span>
+                    ) : null}
+                  </span>
                 </Td>
-                <Td className="text-slate-600">{SERVICE_LABEL[b.service] ?? b.service}</Td>
+                <Td className="text-slate-600">
+                  {SERVICE_LABEL[b.service] ?? b.service}
+                  {b.details?.crop ? (
+                    <span className="block text-xs capitalize text-slate-400">{b.details.crop}</span>
+                  ) : null}
+                </Td>
                 <Td className="text-slate-600">{b.village_name ?? '—'}</Td>
                 <Td className="font-mono text-xs text-slate-500">
                   {b.preferred_date ? formatDate(b.preferred_date) : '—'}
                 </Td>
                 <Td className="text-right font-mono text-slate-700">
-                  {b.estimated_acres ? Number(b.estimated_acres) : '—'}
+                  {fieldSizeLabel(b)}
                 </Td>
                 <Td className="text-right font-mono text-slate-700">{billingLabel(b)}</Td>
                 <Td>
@@ -536,7 +561,7 @@ function AllocateModal({ booking, onClose, onSubmit }) {
                 onChange={setMachineId}
                 disabled={loadingLists || machineOptions.length === 0}
                 options={machineOptions}
-                placeholder="No available machines"
+                placeholder={loadingLists ? 'Loading…' : 'No available machines'}
               />
             </Field>
           ) : null}
@@ -548,7 +573,7 @@ function AllocateModal({ booking, onClose, onSubmit }) {
                 onChange={setImplementId}
                 disabled={loadingLists || implementOptions.length === 0}
                 options={implementOptions}
-                placeholder="No available implements"
+                placeholder={loadingLists ? 'Loading…' : 'No available implements'}
               />
             </Field>
           ) : null}

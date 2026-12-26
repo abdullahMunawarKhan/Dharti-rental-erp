@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select
@@ -63,6 +64,21 @@ def find_village(db, name: str | None) -> Village | None:
     return db.scalar(select(Village).where(func.lower(Village.name) == name.lower())) if name else None
 
 
+def spoken_acres(data: dict, village: Village | None) -> Decimal | None:
+    """The field size said on the call, in acres. Bigha differs by village, so without its size leave it empty."""
+    try:
+        size = Decimal(str(data.get("field_size") or 0))
+    except InvalidOperation:
+        return None
+    if not size.is_finite() or not 0 < size < 10000:
+        return None
+    if data.get("field_unit") == "acre":
+        return round(size, 2)
+    if data.get("field_unit") == "bigha" and village and village.bigha_to_acre:
+        return round(size * village.bigha_to_acre, 2)
+    return None
+
+
 def save_draft(call_id: int, data: dict) -> None:
     """One draft per call. Saving again replaces it, unless staff already acted on it."""
     service = str(data.get("service") or "")
@@ -88,7 +104,9 @@ def save_draft(call_id: int, data: dict) -> None:
         booking.farmer_id = call.farmer_id
         booking.service = service
         booking.details = data  # what the caller said, unverified: staff check it before confirming
-        booking.village_id = village.id if village else (farmer.village_id if farmer else None)
+        booking_village = village or (farmer.village if farmer else None)
+        booking.village_id = booking_village.id if booking_village else None
+        booking.estimated_acres = spoken_acres(data, booking_village)
         try:
             booking.preferred_date = date.fromisoformat(str(data.get("preferred_date")))
         except ValueError:
