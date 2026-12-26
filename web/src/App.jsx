@@ -10,6 +10,9 @@ import Hero from './components/Hero'
 import Modules from './components/Modules'
 import Navbar from './components/Navbar'
 import Services from './components/Services'
+import ProtectedRoute from './components/ProtectedRoute'
+import Login from './pages/Login'
+import Signup from './pages/Signup'
 import AdminLayout from './components/layouts/AdminLayout'
 import ManagerLayout from './components/layouts/ManagerLayout'
 import AdminDashboard from './admin/pages/AdminDashboard'
@@ -51,9 +54,18 @@ function App() {
       <BrowserRouter>
         <Routes>
           <Route path="/" element={<LandingPage />} />
+          <Route path="/login" element={<Login />} />
+          <Route path="/signup" element={<Signup />} />
 
           {/* Owner / Admin console */}
-          <Route path="/admin" element={<AdminLayout />}>
+          <Route
+            path="/admin"
+            element={
+              <ProtectedRoute allowedRoles={['owner', 'admin']}>
+                <AdminLayout />
+              </ProtectedRoute>
+            }
+          >
             <Route index element={<AdminDashboard />} />
             <Route path="financials" element={<Financials />} />
             <Route path="fleet-health" element={<AdminFleetHealth />} />
@@ -61,7 +73,14 @@ function App() {
           </Route>
 
           {/* Dispatch Manager / Staff console */}
-          <Route path="/manager" element={<ManagerLayout />}>
+          <Route
+            path="/manager"
+            element={
+              <ProtectedRoute allowedRoles={['staff', 'manager', 'owner', 'admin']}>
+                <ManagerLayout />
+              </ProtectedRoute>
+            }
+          >
             <Route index element={<DispatchBoard />} />
             <Route path="bookings" element={<Bookings />} />
             <Route path="farmers" element={<Farmers />} />

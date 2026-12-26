@@ -1,8 +1,12 @@
-"""Core tables. Job logs, diesel, tools, invoices and payments come next (see SPEC.md)."""
+"""Core tables. Job logs, diesel, tools, invoices and payments come next (see SPEC.md).
+
+The schema itself is owned by Supabase; these models only map onto it (no create_all).
+"""
+import uuid
 from datetime import date, datetime
 
 from sqlalchemy import DateTime, ForeignKey, String, func, text
-from sqlalchemy.dialects.postgresql import JSONB, TSTZRANGE, ExcludeConstraint, Range
+from sqlalchemy.dialects.postgresql import JSONB, TSTZRANGE, UUID, ExcludeConstraint, Range
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -15,13 +19,14 @@ def no_overlap(column: str) -> ExcludeConstraint:
     return ExcludeConstraint((column, "="), ("slot", "&&"), where=text(ACTIVE), name=f"no_double_{column}")
 
 
-class User(Base):
-    __tablename__ = "users"
-    id: Mapped[int] = mapped_column(primary_key=True)
+class Profile(Base):
+    """Mirrors public.profiles. The id is the Supabase auth user id."""
+    __tablename__ = "profiles"
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True)
     name: Mapped[str]
-    phone: Mapped[str] = mapped_column(String(10), unique=True)
-    role: Mapped[str]  # owner | staff | operator
-    password_hash: Mapped[str]
+    phone: Mapped[str] = mapped_column(unique=True)  # E.164, e.g. +919876543210
+    role: Mapped[str]  # owner | staff | operator | farmer
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class Village(Base):
@@ -35,8 +40,12 @@ class Farmer(Base):
     __tablename__ = "farmers"
     id: Mapped[int] = mapped_column(primary_key=True)
     name: Mapped[str]
-    phone: Mapped[str] = mapped_column(String(10), unique=True)
+    phone: Mapped[str] = mapped_column(String(10), unique=True)  # last 10 digits only
     village_id: Mapped[int | None] = mapped_column(ForeignKey("villages.id"))
+    profile_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id"))
+    is_group_member: Mapped[bool] = mapped_column(default=False)
+    group_name: Mapped[str | None]
+    preferred_lang: Mapped[str] = mapped_column(default="hi")
 
 
 class Field(Base):
@@ -53,8 +62,13 @@ class Machine(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     type: Mapped[str]  # tractor | seed_drill | harvester | straw_reaper
     name: Mapped[str] = mapped_column(unique=True)
+    status: Mapped[str] = mapped_column(default="available")  # available | on_job | under_repair
+    has_engine: Mapped[bool] = mapped_column(default=True)
     engine_hours: Mapped[float] = mapped_column(default=0)
     next_service_hours: Mapped[float | None]
+    loan_emi_paise: Mapped[int] = mapped_column(default=0)
+    subsidy_percent: Mapped[float | None]
+    subsidy_status: Mapped[str | None]
 
 
 class Call(Base):
@@ -82,6 +96,6 @@ class Booking(Base):
     slot: Mapped[Range[datetime] | None] = mapped_column(TSTZRANGE)  # includes travel time
     tractor_id: Mapped[int | None] = mapped_column(ForeignKey("machines.id"))
     implement_id: Mapped[int | None] = mapped_column(ForeignKey("machines.id"))
-    operator_id: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    operator_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     farmer: Mapped[Farmer | None] = relationship()

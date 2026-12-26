@@ -1,4 +1,11 @@
-"""End-to-end check against an EMPTY, seeded database. Run from server/: python -m tests.smoke"""
+"""End-to-end check against a SEEDED Supabase database. Run from server/:
+
+    SMOKE_TOKEN=<supabase access token for an owner/staff profile> python -m tests.smoke
+
+The token comes from a real Supabase login (web/ uses Phone OTP); machines and at least two
+operator profiles must already exist in the project.
+"""
+import os
 import time
 
 from fastapi.testclient import TestClient
@@ -7,24 +14,27 @@ from sqlalchemy import select
 from app.config import settings
 from app.db import SessionLocal
 from app.main import app
-from app.models import Machine, User
+from app.models import Machine, Profile
+
+token = os.environ["SMOKE_TOKEN"]
 
 with TestClient(app) as api:
-    token = api.post("/auth/login", json={"phone": "9000000002", "password": "demo1234"}).json()["token"]
     auth = {"Authorization": f"Bearer {token}"}
     assert api.get("/bookings").status_code in (401, 403)
+    assert api.get("/auth/me", headers=auth).json()["role"] in ("owner", "staff")
 
     farmer = api.post("/farmers", json={"name": "Ramesh", "phone": "+91 98765 43210"}, headers=auth).json()
     with SessionLocal() as db:
         tractor = db.scalar(select(Machine.id).where(Machine.type == "tractor"))
-        operators = db.scalars(select(User.id).where(User.role == "operator")).all()
+        operators = db.scalars(select(Profile.id).where(Profile.role == "operator")).all()
 
     def draft():
         body = {"farmer_id": farmer["id"], "service": "rotavator"}
         return api.post("/bookings", json=body, headers=auth).json()["id"]
 
     def confirm(booking, operator):
-        body = {"start": "2027-06-10T06:00:00+05:30", "hours": 3, "tractor_id": tractor, "operator_id": operator}
+        body = {"start": "2027-06-10T06:00:00+05:30", "hours": 3, "tractor_id": tractor,
+                "operator_id": str(operator)}
         return api.post(f"/bookings/{booking}/confirm", json=body, headers=auth).status_code
 
     assert confirm(draft(), operators[0]) == 200

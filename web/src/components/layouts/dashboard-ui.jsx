@@ -1,7 +1,8 @@
-import { useState } from 'react'
-import { Link, NavLink } from 'react-router-dom'
-import { ArrowLeft, Bell, ChevronRight, Menu, Wheat, X } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { Link, NavLink, useNavigate } from 'react-router-dom'
+import { ArrowLeft, Bell, ChevronRight, LogOut, Menu, Wheat, X } from 'lucide-react'
 import { LangToggle } from '../Navbar'
+import { supabase } from '../../lib/supabase'
 import { LiveDot, Pill } from '../ui'
 
 /**
@@ -168,6 +169,14 @@ function statusMeta(status, labelOverride) {
   return { label: labelOverride ?? label, tone }
 }
 
+/** First-letter initials (max 2 words) for the avatar chip. */
+function initialsOf(name) {
+  if (!name) return '·'
+  const parts = String(name).trim().split(/\s+/).slice(0, 2)
+  const text = parts.map((p) => p[0]?.toUpperCase() ?? '').join('')
+  return text || '·'
+}
+
 export function EmptyState({ icon: Icon, title, hint }) {
   return (
     <div className="grid place-items-center rounded-xl border border-dashed border-slate-200 bg-slate-50/60 px-6 py-10 text-center">
@@ -207,6 +216,47 @@ export function Button({ as: As = 'button', variant = 'primary', size = 'md', cl
  */
 export function DashboardShell({ nav, role, children }) {
   const [open, setOpen] = useState(false)
+  const [profile, setProfile] = useState(null)
+  const navigate = useNavigate()
+
+  useEffect(() => {
+    if (!supabase) return
+    let active = true
+
+    async function loadProfile(userId) {
+      const { data } = await supabase
+        .from('profiles')
+        .select('name, role')
+        .eq('id', userId)
+        .single()
+      if (active) setProfile(data ?? null)
+    }
+
+    supabase.auth.getSession().then(({ data }) => {
+      if (!active) return
+      if (data?.session?.user) loadProfile(data.session.user.id)
+      else setProfile(null)
+    })
+
+    const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
+      if (!active) return
+      if (session?.user) loadProfile(session.user.id)
+      else setProfile(null)
+    })
+
+    return () => {
+      active = false
+      sub?.subscription?.unsubscribe()
+    }
+  }, [])
+
+  async function handleSignOut() {
+    if (supabase) await supabase.auth.signOut()
+    navigate('/login', { replace: true })
+  }
+
+  const displayName = profile?.name?.trim() || '—'
+  const initials = initialsOf(profile?.name)
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -280,6 +330,14 @@ export function DashboardShell({ nav, role, children }) {
             <ArrowLeft className="h-4 w-4" />
             Back to landing page
           </Link>
+          <button
+            type="button"
+            onClick={handleSignOut}
+            className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600"
+          >
+            <LogOut className="h-4 w-4" />
+            Sign Out
+          </button>
         </div>
       </aside>
 
@@ -316,9 +374,9 @@ export function DashboardShell({ nav, role, children }) {
             <LangToggle size="sm" />
             <div className="hidden items-center gap-2 rounded-full border border-slate-200 py-1 pl-1 pr-3 sm:flex">
               <span className="grid h-7 w-7 place-items-center rounded-full bg-brand-600 text-[11px] font-bold text-white">
-                AK
+                {initials}
               </span>
-              <span className="text-xs font-semibold text-slate-700">Abdullah Khan</span>
+              <span className="text-xs font-semibold text-slate-700">{displayName}</span>
             </div>
           </div>
         </header>
