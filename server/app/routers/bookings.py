@@ -38,6 +38,7 @@ class BookingIn(BaseModel):
     field_id: int | None = None
     preferred_date: date | None = None
     estimated_acres: Decimal | None = Field(default=None, gt=0)
+    billing_quantity: Decimal | None = Field(default=None, ge=0)
     notes: str | None = None
 
 
@@ -70,6 +71,7 @@ class BookingOut(BaseModel):
     scheduled_end: datetime | None
     estimated_acres: Decimal | None
     estimated_hours: Decimal | None
+    billing_quantity: Decimal | None
     delivery_eta_mins: int | None
     status: str
     notes: str | None
@@ -95,6 +97,8 @@ def list_bookings(status: str | None = None, db: Session = Depends(get_db)):
 def add_booking(body: BookingIn, user: Profile = Depends(staff), db: Session = Depends(get_db)):
     if body.service not in SERVICES:
         raise HTTPException(422, f"service must be one of {', '.join(SERVICES)}")
+    if body.preferred_date is not None and body.preferred_date < datetime.now(IST).date():
+        raise HTTPException(400, "Booking date/time cannot be in the past")
     farmer = db.get(Farmer, body.farmer_id)
     if not farmer:
         raise HTTPException(422, "Farmer does not exist")
@@ -111,16 +115,17 @@ def add_booking(body: BookingIn, user: Profile = Depends(staff), db: Session = D
     return out(booking)
 
 
-def check_machine(db: Session, machine_id: int | None, kind: str | None) -> None:
+def check_machine(db: Session, machine_id: int | None, kind: str | None) -> "Machine | None":
     if kind is None:
         if machine_id is not None:
             raise HTTPException(422, "This service does not use an implement")
-        return
+        return None
     machine = db.get(Machine, machine_id) if machine_id else None
     if not machine or machine.type != kind:
         raise HTTPException(422, f"Choose a {kind.replace('_', ' ')}")
     if machine.status == "under_repair":
         raise HTTPException(422, f"{machine.name} is under repair")
+    return machine
 
 
 def travel_minutes(db: Session, booking: Booking, machine_id: int, start: datetime) -> int:
@@ -152,8 +157,8 @@ def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
     if not booking.farmer_id:
         raise HTTPException(422, "Set the farmer first")
     machine_kind, implement_kind = NEEDS[booking.service]
-    check_machine(db, body.machine_id, machine_kind)
-    check_machine(db, body.implement_id, implement_kind)
+    machine = check_machine(db, body.machine_id, machine_kind)
+    implement = check_machine(db, body.implement_id, implement_kind)
     operator = db.get(Operator, body.operator_id)
     if not operator or operator.status != "active":
         raise HTTPException(422, "Choose an active operator")
@@ -166,6 +171,11 @@ def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
     booking.delivery_eta_mins = travel
     booking.machine_id, booking.implement_id, booking.operator_id = body.machine_id, body.implement_id, body.operator_id
     booking.status = "confirmed"
+    operator.status = "on_duty"  # the operator is now out on this trip
+    if machine:
+        machine.status = "allocated"
+    if implement:
+        implement.status = "allocated"
     try:
         db.commit()
     except IntegrityError as e:

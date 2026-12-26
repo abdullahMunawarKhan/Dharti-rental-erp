@@ -1,51 +1,138 @@
-import { useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
-  MapPin,
-  Mic,
-  Navigation,
+  CalendarClock,
+  CalendarDays,
+  ClipboardList,
+  Clock,
+  Gauge,
   PhoneIncoming,
-  PhoneMissed,
-  PhoneOutgoing,
-  Play,
-  Route,
-  Sparkles,
+  ReceiptIndianRupee,
+  Sprout,
+  Tractor,
   UserRound,
+  Wrench,
+  X,
 } from 'lucide-react'
-import { useApi } from '../../lib/api'
-import { formatDate, paiseToRupees } from '../../lib/format'
+import { PageLoader } from '../../components/Loader'
+import { api, useApi } from '../../lib/api'
+import { formatDate } from '../../lib/format'
 import { Toggle } from '../../components/ui'
+import TripBillingModal from '../../components/TripBillingModal'
 import {
   Button,
   Kpi,
   PageHeader,
   Panel,
   StatusPill,
+  TableShell,
+  Td,
+  Th,
 } from '../../components/layouts/dashboard-ui'
 
+/** Booking service key -> label (mirrors the backend `bookings.service`). */
+const SERVICE_LABEL = {
+  rotavator: 'Tractor + Rotavator',
+  seed_drill: 'Seed Drill',
+  harvester: 'Combine Harvester',
+  straw_reaper: 'Straw Reaper',
+  small_tool: 'Small Tool',
+}
+
+/** Machine type key -> label (mirrors the backend `machines.type`). */
+const TYPE_LABEL = {
+  tractor: 'Tractor',
+  rotavator: 'Rotavator',
+  seed_drill: 'Seed Drill',
+  harvester: 'Combine Harvester',
+  straw_reaper: 'Straw Reaper',
+}
+
+/** service -> [main machine type, implement type or null] — mirrors the backend `NEEDS`. */
+const NEEDS = {
+  rotavator: ['tractor', 'rotavator'],
+  seed_drill: ['tractor', 'seed_drill'],
+  harvester: ['harvester', null],
+  straw_reaper: ['tractor', 'straw_reaper'],
+}
+
+/** service -> billing unit label — mirrors the backend (hours for rotavator, acres otherwise). */
+const BILLING_UNIT = {
+  rotavator: 'hrs',
+  seed_drill: 'acres',
+  harvester: 'acres',
+  straw_reaper: 'acres',
+}
+
+/** "4 hrs" / "12 acres" for a booking's requested billing quantity, or "—". */
+function billingLabel(booking) {
+  if (booking.billing_quantity == null) return '—'
+  return `${Number(booking.billing_quantity)} ${BILLING_UNIT[booking.service] ?? ''}`.trim()
+}
+
+/** Booking status -> [label, pill tone]. Tones are ones StatusPill already resolves. */
+const STATUS_META = {
+  draft: ['Draft', 'pending'],
+  awaiting_farmer: ['Awaiting Farmer', 'pending'],
+  confirmed: ['Confirmed', 'scheduled'],
+  in_progress: ['In Progress', 'in_progress'],
+  done: ['Done', 'completed'],
+  billed: ['Billed', 'paid'],
+  cancelled: ['Cancelled', 'failed'],
+}
+
+const PENDING = ['draft', 'awaiting_farmer']
+const ACTIVE = ['confirmed', 'in_progress']
+const FINISHED = ['done', 'billed']
+
 const TABS = [
-  { value: 'inbound', label: 'Inbound Calls' },
-  { value: 'voice', label: 'Voice Notes' },
-  { value: 'missed', label: 'Missed Callbacks' },
+  { value: 'all', label: 'All' },
+  { value: 'pending', label: 'Pending' },
+  { value: 'active', label: 'Confirmed' },
+  { value: 'finished', label: 'Completed' },
 ]
+const GROUP = { pending: PENDING, active: ACTIVE, finished: FINISHED }
 
 export default function Bookings() {
-  const { data, loading, error } = useApi('/manager/bookings')
-  const [tab, setTab] = useState('inbound')
-  const [playingId, setPlayingId] = useState(null)
+  const { data, loading, error, reload } = useApi('/bookings')
+  const [tab, setTab] = useState('all')
+  const [allocating, setAllocating] = useState(null) // booking whose allocate modal is open
+  const [viewing, setViewing] = useState(null) // confirmed booking whose details modal is open
+  const [billing, setBilling] = useState(null) // booking whose billing & release modal is open
+  const rows = useMemo(() => (Array.isArray(data) ? data : []), [data])
 
-  if (loading) return <div className="h-72 animate-pulse rounded-2xl bg-slate-100" />
+  const stats = useMemo(
+    () => ({
+      total: rows.length,
+      pending: rows.filter((b) => PENDING.includes(b.status)).length,
+      active: rows.filter((b) => ACTIVE.includes(b.status)).length,
+      finished: rows.filter((b) => FINISHED.includes(b.status)).length,
+    }),
+    [rows],
+  )
+
+  const filtered = useMemo(
+    () => (tab === 'all' ? rows : rows.filter((b) => (GROUP[tab] ?? []).includes(b.status))),
+    [rows, tab],
+  )
+
+  async function allocate(bookingId, payload) {
+    await api.post(`/bookings/${bookingId}/confirm`, payload)
+    reload()
+  }
+
+  if (loading) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader
         icon={PhoneIncoming}
         eyebrow="Dispatch Console"
         title="Bookings"
-        subtitle="Could not reach the Dharti backend."
+        subtitle={
+          error ? `Could not load bookings — ${error.message}` : 'Could not reach the Dharti backend.'
+        }
       />
     )
   }
-
-  const { inbound, voiceNotes, missed, smartBatch } = data
 
   return (
     <div className="space-y-6">
@@ -53,186 +140,508 @@ export default function Bookings() {
         icon={PhoneIncoming}
         eyebrow="Dispatch Console"
         title="Bookings"
-        subtitle="Inbound calls, WhatsApp voice notes and missed-call callbacks — all in one queue."
+        subtitle="Every service booking in the queue, straight from the database."
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Inbound Calls" value={inbound.length} tone="brand" icon={PhoneIncoming} />
-        <Kpi label="Voice Notes" value={voiceNotes.length} tone="pending" icon={Mic} />
-        <Kpi label="Missed Calls" value={missed.length} tone="repair" icon={PhoneMissed} />
-        <Kpi
-          label="Pending Callbacks"
-          value={missed.filter((m) => m.status === 'pending').length}
-          tone="pending"
-          icon={PhoneOutgoing}
-        />
-      </div>
-
-      {/* Nearby Smart-Batch card */}
-      <div className="rounded-2xl border border-brand-200 bg-gradient-to-br from-brand-50 to-white p-5">
-        <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <span className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-600 text-white">
-              <Sparkles className="h-5 w-5" />
-            </span>
-            <div>
-              <p className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                Nearby Smart-Batch suggestion
-                <StatusPill status="info" label="Auto" />
-              </p>
-              <p className="mt-1 text-sm text-slate-600">
-                {smartBatch.machineA} finishes in {smartBatch.village} at{' '}
-                <span className="font-mono font-semibold">{smartBatch.finishAt}</span>. Batch{' '}
-                {smartBatch.machineB} for {smartBatch.farmer} to the same cluster.
-              </p>
-            </div>
-          </div>
-          <div className="grid grid-cols-3 gap-3 sm:shrink-0">
-            <Metric icon={Route} label="Distance saved" value={`${smartBatch.saveKm} km`} />
-            <Metric icon={Navigation} label="Diesel saved" value={`${smartBatch.saveDieselL} L`} />
-            <Metric icon={Sparkles} label="Cost saved" value={paiseToRupees(smartBatch.saveCost)} />
-          </div>
-        </div>
+        <Kpi label="Total Bookings" value={stats.total} tone="brand" icon={ClipboardList} />
+        <Kpi label="Pending" value={stats.pending} tone="pending" icon={CalendarDays} />
+        <Kpi label="Confirmed" value={stats.active} tone="neutral" icon={Gauge} />
+        <Kpi label="Completed" value={stats.finished} tone="available" icon={Sprout} />
       </div>
 
       <Panel
         title="Booking Queue"
-        subtitle="Switch between call types"
+        subtitle="Oldest request first"
         action={<Toggle options={TABS} value={tab} onChange={setTab} size="sm" />}
+        bodyClass="!px-0 !py-0"
       >
-        {tab === 'inbound' ? (
-          <ul className="space-y-3">
-            {inbound.map((c) => (
-              <ContactRow
-                key={c.id}
-                name={c.name}
-                phone={c.phone}
-                village={c.village}
-                at={c.at}
-                status={c.status}
-                detail={`Needs ${c.need}`}
-                icon={PhoneIncoming}
-                action="Confirm"
-              />
-            ))}
-          </ul>
-        ) : null}
-
-        {tab === 'voice' ? (
-          <ul className="space-y-3">
-            {voiceNotes.map((v) => {
-              const playing = playingId === v.id
-              return (
-                <li
-                  key={v.id}
-                  className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <div className="flex items-start gap-3">
+        <TableShell
+          head={
+            <>
+              <Th>Farmer</Th>
+              <Th>Service</Th>
+              <Th>Village</Th>
+              <Th>Preferred</Th>
+              <Th className="text-right">Acres</Th>
+              <Th className="text-right">Billing</Th>
+              <Th>Status</Th>
+              <Th>Requested</Th>
+            </>
+          }
+        >
+          {filtered.map((b) => {
+            const [statusLabel, tone] = STATUS_META[b.status] ?? [b.status, 'neutral']
+            // A draft can be allocated; an active booking (confirmed / running) opens its details,
+            // from where staff can complete the trip and generate the bill.
+            const active = ACTIVE.includes(b.status)
+            return (
+              <tr
+                key={b.id}
+                onClick={active ? () => setViewing(b) : undefined}
+                className={`hover:bg-slate-50/70 ${active ? 'cursor-pointer' : ''}`}
+              >
+                <Td>
+                  <span className="flex items-center gap-2 font-semibold text-slate-900">
+                    <UserRound className="h-3.5 w-3.5 text-slate-400" />
+                    {b.farmer_name ?? `Farmer #${b.farmer_id ?? '—'}`}
+                  </span>
+                  <span className="text-xs text-slate-400">BK-{b.id}</span>
+                </Td>
+                <Td className="text-slate-600">{SERVICE_LABEL[b.service] ?? b.service}</Td>
+                <Td className="text-slate-600">{b.village_name ?? '—'}</Td>
+                <Td className="font-mono text-xs text-slate-500">
+                  {b.preferred_date ? formatDate(b.preferred_date) : '—'}
+                </Td>
+                <Td className="text-right font-mono text-slate-700">
+                  {b.estimated_acres ? Number(b.estimated_acres) : '—'}
+                </Td>
+                <Td className="text-right font-mono text-slate-700">{billingLabel(b)}</Td>
+                <Td>
+                  {b.status === 'draft' ? (
                     <button
                       type="button"
-                      onClick={() => setPlayingId(playing ? null : v.id)}
-                      className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-brand-600 text-white transition-colors hover:bg-brand-700"
-                      aria-label={playing ? 'Pause voice note' : 'Play voice note'}
+                      onClick={() => setAllocating(b)}
+                      title="Allocate resources"
+                      className="rounded-full transition hover:opacity-80 focus:outline-none focus:ring-2 focus:ring-brand-200"
                     >
-                      <Play className="h-4 w-4" fill="currentColor" />
+                      <StatusPill status={tone} label={statusLabel} />
                     </button>
-                    <div>
-                      <p className="flex items-center gap-2 text-sm font-bold text-slate-900">
-                        {v.name}
-                        <span className="rounded-md bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] text-slate-500">
-                          {v.duration}
-                        </span>
-                      </p>
-                      <p className="mt-1 text-sm italic text-slate-600">“{v.transcript}”</p>
-                      <p className="mt-0.5 text-xs text-slate-400">
-                        {formatDate(v.at, { withTime: true })}
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-3 sm:shrink-0">
-                    {playing ? (
-                      <span className="flex items-end gap-0.5" aria-hidden>
-                        {[0, 1, 2, 3].map((i) => (
-                          <span
-                            key={i}
-                            className="w-1 animate-pulse rounded-full bg-brand-500"
-                            style={{ height: `${8 + (i % 3) * 6}px` }}
-                          />
-                        ))}
-                      </span>
-                    ) : null}
-                    <StatusPill status={v.status} />
-                  </div>
-                </li>
-              )
-            })}
-          </ul>
-        ) : null}
-
-        {tab === 'missed' ? (
-          <>
-            <p className="mb-3 rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
-              Outbound callbacks for farmers whose calls were missed.
-            </p>
-            <ul className="space-y-3">
-              {missed.map((m) => (
-                <ContactRow
-                  key={m.id}
-                  name={m.name}
-                  village={m.village}
-                  at={m.at}
-                  status={m.status}
-                  detail={`${m.tries} missed attempt${m.tries > 1 ? 's' : ''}`}
-                  icon={PhoneMissed}
-                  action="Call back"
-                  actionIcon={PhoneOutgoing}
-                />
-              ))}
-            </ul>
-          </>
-        ) : null}
+                  ) : (
+                    <StatusPill status={tone} label={statusLabel} />
+                  )}
+                </Td>
+                <Td className="font-mono text-xs text-slate-500">
+                  {formatDate(b.created_at, { withTime: true })}
+                </Td>
+              </tr>
+            )
+          })}
+          {filtered.length === 0 ? (
+            <tr>
+              <Td className="py-8 text-center text-slate-400">No bookings in this view.</Td>
+            </tr>
+          ) : null}
+        </TableShell>
       </Panel>
+
+      {allocating ? (
+        <AllocateModal
+          booking={allocating}
+          onClose={() => setAllocating(null)}
+          onSubmit={allocate}
+        />
+      ) : null}
+
+      {viewing ? (
+        <BookingDetailsModal
+          booking={viewing}
+          onClose={() => setViewing(null)}
+          onBill={(b) => {
+            setViewing(null)
+            setBilling(b)
+          }}
+        />
+      ) : null}
+
+      {billing ? (
+        <TripBillingModal
+          booking={billing}
+          onClose={() => setBilling(null)}
+          onDone={() => {
+            setBilling(null)
+            reload()
+          }}
+        />
+      ) : null}
     </div>
   )
 }
 
-function ContactRow({ icon: Icon, name, phone, village, at, detail, status, action, actionIcon: ActionIcon = PhoneIncoming }) {
+/** Turn a Date into the `YYYY-MM-DDTHH:mm` shape a datetime-local input wants. */
+function toLocalInput(date) {
+  const pad = (n) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(
+    date.getHours(),
+  )}:${pad(date.getMinutes())}`
+}
+
+/** Read-only view of a confirmed booking's allocated resources, operator and schedule. */
+function BookingDetailsModal({ booking, onClose, onBill }) {
+  const machines = useApi('/machines')
+  const operators = useApi('/operators')
+  const [statusLabel, tone] = STATUS_META[booking.status] ?? [booking.status, 'neutral']
+  const canBill = ACTIVE.includes(booking.status)
+
+  const machine = (machines.data ?? []).find((m) => m.id === booking.machine_id)
+  const implement = (machines.data ?? []).find((m) => m.id === booking.implement_id)
+  const operator = (operators.data ?? []).find((o) => o.id === booking.operator_id)
+
+  const machineLabel = machine ? `${machine.name} · RS-${machine.id}` : booking.machine_id ? `RS-${booking.machine_id}` : '—'
+  const implementLabel = implement
+    ? `${implement.name} · RS-${implement.id}`
+    : booking.implement_id
+      ? `RS-${booking.implement_id}`
+      : 'Not used'
+  const operatorLabel = operator
+    ? `${operator.name} · OP-${String(operator.id).padStart(3, '0')}`
+    : booking.operator_id
+      ? `OP-${String(booking.operator_id).padStart(3, '0')}`
+      : '—'
+
   return (
-    <li className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between">
-      <div className="flex items-start gap-3">
-        <span className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-slate-100 text-slate-500">
-          <Icon className="h-4.5 w-4.5" />
-        </span>
-        <div>
-          <p className="text-sm font-bold text-slate-900">{name}</p>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-slate-500">
-            {phone ? <span className="font-mono">{phone}</span> : null}
-            <span className="inline-flex items-center gap-1">
-              <MapPin className="h-3.5 w-3.5 text-slate-400" /> {village}
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4 backdrop-blur-sm">
+      <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600">
+              <ClipboardList className="h-4.5 w-4.5" />
             </span>
-            <span className="inline-flex items-center gap-1">
-              <UserRound className="h-3.5 w-3.5 text-slate-400" /> {detail}
-            </span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Booking details</h2>
+              <p className="text-xs text-slate-400">
+                BK-{booking.id} · {booking.farmer_name ?? 'Farmer'} ·{' '}
+                {SERVICE_LABEL[booking.service] ?? booking.service}
+              </p>
+            </div>
           </div>
-          {at ? <p className="mt-0.5 text-xs text-slate-400">{formatDate(at, { withTime: true })}</p> : null}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="space-y-5 px-5 py-5">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-semibold uppercase tracking-wide text-slate-400">
+              Status
+            </span>
+            <StatusPill status={tone} label={statusLabel} />
+          </div>
+
+          <section>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Allocated resources
+            </h3>
+            <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              <DetailRow icon={Tractor} label="Main machine" value={machineLabel} />
+              <DetailRow icon={Wrench} label="Implement" value={implementLabel} />
+              <DetailRow icon={UserRound} label="Operator" value={operatorLabel} />
+            </dl>
+          </section>
+
+          <section>
+            <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              Schedule
+            </h3>
+            <dl className="divide-y divide-slate-100 rounded-xl border border-slate-200">
+              <DetailRow
+                icon={CalendarClock}
+                label="Dispatch"
+                value={booking.dispatch_at ? formatDate(booking.dispatch_at, { withTime: true }) : '—'}
+              />
+              <DetailRow
+                icon={CalendarDays}
+                label="Start"
+                value={booking.scheduled_start ? formatDate(booking.scheduled_start, { withTime: true }) : '—'}
+              />
+              <DetailRow
+                icon={CalendarDays}
+                label="End"
+                value={booking.scheduled_end ? formatDate(booking.scheduled_end, { withTime: true }) : '—'}
+              />
+              <DetailRow
+                icon={Clock}
+                label="Duration"
+                value={
+                  booking.estimated_hours
+                    ? `${Number(booking.estimated_hours)} hrs · ${booking.estimated_acres ? `${Number(booking.estimated_acres)} acres` : '—'}`
+                    : '—'
+                }
+              />
+              <DetailRow
+                icon={Clock}
+                label="Billed quantity"
+                value={billingLabel(booking)}
+              />
+              <DetailRow
+                icon={Clock}
+                label="Delivery ETA"
+                value={booking.delivery_eta_mins != null ? `${booking.delivery_eta_mins} mins` : '—'}
+              />
+              <DetailRow
+                icon={Clock}
+                label="Free from"
+                value={booking.scheduled_end ? formatDate(booking.scheduled_end, { withTime: true }) : '—'}
+              />
+            </dl>
+          </section>
+        </div>
+
+        <div className="flex items-center justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
+          {canBill ? (
+            <p className="mr-auto text-xs text-slate-400">
+              Completing closes the booking and frees its resources.
+            </p>
+          ) : null}
+          <Button type="button" variant="ghost" onClick={onClose}>
+            Close
+          </Button>
+          {canBill ? (
+            <Button type="button" variant="primary" onClick={() => onBill(booking)}>
+              <ReceiptIndianRupee className="h-4 w-4" /> Complete &amp; bill
+            </Button>
+          ) : null}
         </div>
       </div>
-      <div className="flex items-center gap-3 sm:shrink-0">
-        <StatusPill status={status} />
-        <Button variant="soft" size="sm">
-          <ActionIcon className="h-3.5 w-3.5" /> {action}
-        </Button>
-      </div>
-    </li>
+    </div>
   )
 }
 
-function Metric({ icon: Icon, label, value }) {
+function DetailRow({ icon: Icon, label, value }) {
   return (
-    <div className="rounded-xl border border-brand-100 bg-white/70 px-3 py-2 text-center">
-      <Icon className="mx-auto h-4 w-4 text-brand-500" />
-      <p className="mt-1 font-mono text-sm font-bold text-slate-900">{value}</p>
-      <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">{label}</p>
+    <div className="flex items-center justify-between gap-3 px-4 py-2.5">
+      <dt className="flex items-center gap-2 text-xs font-medium text-slate-500">
+        <Icon className="h-3.5 w-3.5 text-slate-400" />
+        {label}
+      </dt>
+      <dd className="text-right font-mono text-xs text-slate-800">{value}</dd>
     </div>
+  )
+}
+
+function AllocateModal({ booking, onClose, onSubmit }) {
+  const machines = useApi('/machines')
+  const operators = useApi('/operators')
+
+  const [machineType, implementType] = NEEDS[booking.service] ?? [null, null]
+  const [machineId, setMachineId] = useState('')
+  const [implementId, setImplementId] = useState('')
+  const [operatorId, setOperatorId] = useState('')
+  const [start, setStart] = useState(() => {
+    const base = booking.preferred_date ? new Date(`${booking.preferred_date}T08:00`) : new Date()
+    return toLocalInput(base)
+  })
+  const [hours, setHours] = useState(booking.estimated_hours ? Number(booking.estimated_hours) : 2)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState(null)
+
+  // Available machines of a given type, most engine hours first.
+  const optionsFor = useMemo(() => {
+    const all = Array.isArray(machines.data) ? machines.data : []
+    return (type) =>
+      all
+        .filter((m) => m.type === type && m.status === 'available')
+        .sort((a, b) => Number(b.engine_hours) - Number(a.engine_hours))
+  }, [machines.data])
+
+  const machineOptions = machineType ? optionsFor(machineType) : []
+  const implementOptions = implementType ? optionsFor(implementType) : []
+  const operatorOptions = useMemo(() => {
+    const all = Array.isArray(operators.data) ? operators.data : []
+    return all
+      .filter((o) => o.status === 'active')
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }, [operators.data])
+
+  // Default each dropdown to the first available option once data lands.
+  useEffect(() => {
+    if (!machineId && machineOptions.length) setMachineId(String(machineOptions[0].id))
+  }, [machineOptions, machineId])
+  useEffect(() => {
+    if (implementType && !implementId && implementOptions.length) {
+      setImplementId(String(implementOptions[0].id))
+    }
+  }, [implementType, implementOptions, implementId])
+  useEffect(() => {
+    if (!operatorId && operatorOptions.length) setOperatorId(String(operatorOptions[0].id))
+  }, [operatorOptions, operatorId])
+
+  const loadingLists = machines.loading || operators.loading
+  const serviceUnsupported = booking.service === 'small_tool'
+
+  async function handleSubmit(e) {
+    e.preventDefault()
+    setSaving(true)
+    setErr(null)
+    try {
+      await onSubmit(booking.id, {
+        start: new Date(start).toISOString(),
+        hours: Number(hours),
+        operator_id: Number(operatorId),
+        machine_id: Number(machineId),
+        implement_id: implementType ? Number(implementId) : null,
+      })
+      onClose()
+    } catch (e2) {
+      setErr(e2?.message || 'Could not allocate resources')
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4 backdrop-blur-sm">
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-lg overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600">
+              <Tractor className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Allocate resources</h2>
+              <p className="text-xs text-slate-400">
+                BK-{booking.id} · {booking.farmer_name ?? 'Farmer'} ·{' '}
+                {SERVICE_LABEL[booking.service] ?? booking.service}
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid gap-4 px-5 py-5">
+          {booking.billing_quantity != null ? (
+            <div className="flex items-center justify-between rounded-lg bg-brand-50/70 px-3 py-2 text-xs">
+              <span className="font-semibold text-slate-600">Requested quantity</span>
+              <span className="font-mono font-bold text-brand-700">{billingLabel(booking)}</span>
+            </div>
+          ) : null}
+
+          {serviceUnsupported ? (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              Small tools are allocated on the Small Tools screen.
+            </p>
+          ) : null}
+
+          {machineType ? (
+            <Field
+              label={`${TYPE_LABEL[machineType] ?? machineType} (main machine)`}
+              icon={Tractor}
+            >
+              <Select
+                value={machineId}
+                onChange={setMachineId}
+                disabled={loadingLists || machineOptions.length === 0}
+                options={machineOptions}
+                placeholder="No available machines"
+              />
+            </Field>
+          ) : null}
+
+          {implementType ? (
+            <Field label={`${TYPE_LABEL[implementType] ?? implementType} (implement)`} icon={Wrench}>
+              <Select
+                value={implementId}
+                onChange={setImplementId}
+                disabled={loadingLists || implementOptions.length === 0}
+                options={implementOptions}
+                placeholder="No available implements"
+              />
+            </Field>
+          ) : null}
+
+          <Field label="Operator" icon={UserRound}>
+            <select
+              value={operatorId}
+              onChange={(e) => setOperatorId(e.target.value)}
+              disabled={loadingLists || operatorOptions.length === 0}
+              className={inputClass}
+            >
+              <option value="">
+                {loadingLists ? 'Loading…' : operatorOptions.length ? 'Select operator' : 'No active operators'}
+              </option>
+              {operatorOptions.map((o) => (
+                <option key={o.id} value={o.id}>
+                  {o.name} · OP-{String(o.id).padStart(3, '0')}
+                </option>
+              ))}
+            </select>
+          </Field>
+
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Start" icon={CalendarClock}>
+              <input
+                type="datetime-local"
+                required
+                value={start}
+                onChange={(e) => setStart(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+            <Field label="Hours">
+              <input
+                type="number"
+                min="0.5"
+                max="14"
+                step="0.5"
+                required
+                value={hours}
+                onChange={(e) => setHours(e.target.value)}
+                className={inputClass}
+              />
+            </Field>
+          </div>
+
+          {err ? (
+            <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{err}</p>
+          ) : null}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
+          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving || serviceUnsupported || loadingLists}>
+            {saving ? 'Allocating…' : 'Confirm allocation'}
+          </Button>
+        </div>
+      </form>
+    </div>
+  )
+}
+
+const inputClass =
+  'w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm text-slate-700 outline-none focus:ring-2 focus:ring-brand-200 disabled:bg-slate-50 disabled:text-slate-400'
+
+function Field({ label, icon: Icon, children }) {
+  return (
+    <label className="block">
+      <span className="mb-1 flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+        {Icon ? <Icon className="h-3.5 w-3.5 text-slate-400" /> : null}
+        {label}
+      </span>
+      {children}
+    </label>
+  )
+}
+
+function Select({ value, onChange, options, disabled, placeholder }) {
+  return (
+    <select
+      value={value}
+      onChange={(e) => onChange(e.target.value)}
+      disabled={disabled}
+      className={inputClass}
+    >
+      <option value="">{options.length ? placeholder ?? 'Select' : placeholder}</option>
+      {options.map((m) => (
+        <option key={m.id} value={m.id}>
+          {m.name} · {Number(m.engine_hours)} hrs · RS-{m.id}
+        </option>
+      ))}
+    </select>
   )
 }
