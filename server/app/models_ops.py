@@ -1,4 +1,4 @@
-"""Ops tables (Abdullah's scope): fleet health, spares, job logs and small tools.
+"""Ops tables (Abdullah's scope): fleet health, spares, job logs, small tools, billing and the outbox.
 
 Additive only — the schema itself lives in server/sql/*.sql. These classes just MAP the tables that
 models.py does not already cover (Operator is defined there). Never call create_all.
@@ -106,3 +106,39 @@ class ToolRental(Base):
     condition_out: Mapped[str | None]
     condition_in: Mapped[str | None]
     note: Mapped[str | None]
+
+
+class Invoice(Base):
+    __tablename__ = "invoices"
+    id: Mapped[int] = pk()
+    farmer_id: Mapped[int] = mapped_column(ForeignKey("farmers.id"))
+    booking_id: Mapped[int | None] = mapped_column(ForeignKey("bookings.id"))
+    tool_rental_id: Mapped[int | None] = mapped_column(ForeignKey("tool_rentals.id"))
+    gross_paise: Mapped[int]
+    discount_paise: Mapped[int] = mapped_column(server_default=text("0"))
+    amount_paise: Mapped[int]
+    description: Mapped[str | None]
+    created_at: Mapped[datetime] = created()
+
+
+class Payment(Base):
+    __tablename__ = "payments"
+    id: Mapped[int] = pk()
+    invoice_id: Mapped[int] = mapped_column(ForeignKey("invoices.id"))
+    amount_paise: Mapped[int]
+    method: Mapped[str]  # cash | upi
+    recorded_by: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("profiles.id"))
+    paid_at: Mapped[datetime] = created()
+
+
+class Outbox(Base):
+    __tablename__ = "outbox"
+    id: Mapped[int] = pk()
+    farmer_id: Mapped[int | None] = mapped_column(ForeignKey("farmers.id"))
+    phone: Mapped[str]
+    message_hi: Mapped[str]
+    # schema CHECK allows: booking | batch_suggest | breakdown | payment_due | weather_advisory
+    category: Mapped[str] = mapped_column(server_default=text("'booking'"))
+    status: Mapped[str] = mapped_column(server_default=text("'queued'"))  # queued | sent | failed
+    created_at: Mapped[datetime] = created()
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
