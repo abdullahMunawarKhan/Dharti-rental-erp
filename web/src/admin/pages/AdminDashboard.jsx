@@ -14,6 +14,7 @@ import {
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import { LIVE_TABLES, useLiveApi } from '../../lib/realtime'
+import { useLang } from '../../lib/i18n'
 import RequestIntake from '../components/RequestIntake'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
@@ -29,6 +30,7 @@ import {
 } from '../../components/layouts/dashboard-ui'
 
 export default function AdminDashboard() {
+  const { t } = useLang()
   const { data, loading, error, reload, live } = useLiveApi('/admin/dashboard', {
     tables: LIVE_TABLES,
     pollMs: 30000,
@@ -39,9 +41,9 @@ export default function AdminDashboard() {
     return (
       <PageHeader
         icon={LayoutDashboard}
-        eyebrow="Owner Console"
-        title="Dashboard"
-        subtitle="Could not reach the Dharti backend. Mock data is unavailable for this route."
+        eyebrow={t('console.owner')}
+        title={t('nav.dashboard')}
+        subtitle={t('dash.error')}
       />
     )
   }
@@ -54,20 +56,24 @@ export default function AdminDashboard() {
     <div className="space-y-6">
       <PageHeader
         icon={LayoutDashboard}
-        eyebrow="Owner Console"
-        title={`Namaste, ${owner.name.split(' ')[0]}`}
-        subtitle={`${owner.role} · ${owner.villages} villages · ${owner.farmers.toLocaleString('en-IN')} farmers served across the Indore cluster.`}
+        eyebrow={t('console.owner')}
+        title={t('dash.greeting', { name: owner.name.split(' ')[0] })}
+        subtitle={t('dash.subtitle', {
+          role: owner.role,
+          villages: owner.villages,
+          farmers: owner.farmers.toLocaleString('en-IN'),
+        })}
         actions={
           <>
-            <StatusPill status={live ? 'available' : 'info'} label={live ? 'Live' : 'Polling'} live={live} />
-            <Button variant="ghost" onClick={reload} aria-label="Refresh dashboard">
-              <RefreshCw className="h-4 w-4" /> Refresh
+            <StatusPill status={live ? 'available' : 'info'} label={live ? t('common.live') : t('common.polling')} live={live} />
+            <Button variant="ghost" onClick={reload} aria-label={t('common.refresh')}>
+              <RefreshCw className="h-4 w-4" /> {t('common.refresh')}
             </Button>
             <Button as={Link} to="/admin/financials" variant="ghost">
-              <CircleDollarSign className="h-4 w-4" /> Financials
+              <CircleDollarSign className="h-4 w-4" /> {t('nav.financials')}
             </Button>
             <Button as={Link} to="/admin/fleet-health" variant="primary">
-              <Wrench className="h-4 w-4" /> Fleet Health
+              <Wrench className="h-4 w-4" /> {t('nav.fleetHealth')}
             </Button>
           </>
         }
@@ -75,12 +81,12 @@ export default function AdminDashboard() {
 
       {/* Today's counts */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <Kpi label="Available" value={todayCounts.available} tone="available" live dotTone="available" />
-        <Kpi label="In Progress" value={todayCounts.inProgress} tone="brand" live dotTone="info" />
-        <Kpi label="Under Repair" value={todayCounts.underRepair} tone="repair" dotTone="repair" live />
-        <Kpi label="Today's Bookings" value={todayCounts.bookings} tone="brand" icon={CalendarClock} />
-        <Kpi label="Missed Calls" value={todayCounts.missedCalls} tone="pending" icon={PhoneMissed} />
-        <Kpi label="Recovered" value={todayCounts.recovered} tone="available" icon={HandCoins} />
+        <Kpi label={t('status.available')} value={todayCounts.available} tone="available" live dotTone="available" />
+        <Kpi label={t('status.inProgress')} value={todayCounts.inProgress} tone="brand" live dotTone="info" />
+        <Kpi label={t('status.underRepair')} value={todayCounts.underRepair} tone="repair" dotTone="repair" live />
+        <Kpi label={t('dash.kpi.todayBookings')} value={todayCounts.bookings} tone="brand" icon={CalendarClock} />
+        <Kpi label={t('dash.kpi.missedCalls')} value={todayCounts.missedCalls} tone="pending" icon={PhoneMissed} />
+        <Kpi label={t('dash.kpi.recovered')} value={todayCounts.recovered} tone="available" icon={HandCoins} />
       </div>
 
       {/* Live request intake — manual, upload and scan all sync here instantly */}
@@ -90,48 +96,48 @@ export default function AdminDashboard() {
       <div className="grid gap-4 lg:grid-cols-3">
         <Panel
           className="lg:col-span-2"
-          title="Revenue"
-          subtitle="Live billing across all machines"
-          action={<StatusPill status="available" label="GST-exempt" />}
+          title={t('dash.revenue')}
+          subtitle={t('dash.revenue.sub')}
+          action={<StatusPill status="available" label={t('fin.gstExempt')} />}
         >
           <div className="grid gap-3 sm:grid-cols-3">
-            <MiniStat label="Today" value={paiseToRupees(revenue.today)} icon={Banknote} />
-            <MiniStat label="This Week" value={paiseToRupees(revenue.week)} icon={Wallet} />
-            <MiniStat label="This Month" value={paiseToRupees(revenue.month)} icon={CircleDollarSign} />
+            <MiniStat label={t('common.today')} value={paiseToRupees(revenue.today)} icon={Banknote} />
+            <MiniStat label={t('common.week')} value={paiseToRupees(revenue.week)} icon={Wallet} />
+            <MiniStat label={t('common.month')} value={paiseToRupees(revenue.month)} icon={CircleDollarSign} />
           </div>
         </Panel>
 
-        <Panel title="Net Profit" subtitle="After diesel, repairs & spares">
+        <Panel title={t('dash.netProfit')} subtitle={t('dash.netProfit.sub')}>
           <p className="font-mono text-3xl font-extrabold text-slate-900">
             {paiseToRupees(netProfit.month)}
           </p>
           <p className="mt-1 flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-            <TrendingUp className="h-3.5 w-3.5" /> {netProfit.margin}% margin
+            <TrendingUp className="h-3.5 w-3.5" /> {t('dash.margin', { pct: netProfit.margin })}
           </p>
           <div className="mt-4 space-y-2 border-t border-slate-100 pt-4 text-sm">
-            <Row label="Today" value={paiseToRupees(netProfit.today)} />
-            <Row label="This month" value={paiseToRupees(netProfit.month)} />
+            <Row label={t('common.today')} value={paiseToRupees(netProfit.today)} />
+            <Row label={t('common.month')} value={paiseToRupees(netProfit.month)} />
           </div>
         </Panel>
       </div>
 
       {/* Net profit per machine */}
       <Panel
-        title="Net Profit per Machine"
-        subtitle="Revenue minus diesel, repairs and spares — this month"
+        title={t('dash.perMachine')}
+        subtitle={t('dash.perMachine.sub')}
         bodyClass="!px-0 !py-0"
       >
         <TableShell
           head={
             <>
-              <Th>Machine</Th>
-              <Th>Type</Th>
-              <Th className="text-right">Hours</Th>
-              <Th className="text-right">Revenue</Th>
-              <Th className="text-right">Diesel</Th>
-              <Th className="text-right">Repairs</Th>
-              <Th className="text-right">Spares</Th>
-              <Th className="text-right">Net</Th>
+              <Th>{t('col.machine')}</Th>
+              <Th>{t('col.type')}</Th>
+              <Th className="text-right">{t('col.hours')}</Th>
+              <Th className="text-right">{t('col.revenue')}</Th>
+              <Th className="text-right">{t('col.diesel')}</Th>
+              <Th className="text-right">{t('col.repairs')}</Th>
+              <Th className="text-right">{t('col.spares')}</Th>
+              <Th className="text-right">{t('col.net')}</Th>
             </>
           }
         >
@@ -160,8 +166,8 @@ export default function AdminDashboard() {
       {/* Khata dues + EMIs */}
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
-          title="Village Khata Dues"
-          subtitle="Credit-book balances by village cluster"
+          title={t('dash.khata')}
+          subtitle={t('dash.khata.sub')}
           action={
             <span className="font-mono text-sm font-bold text-slate-900">
               {paiseToRupees(khataTotal)}
@@ -169,7 +175,7 @@ export default function AdminDashboard() {
           }
         >
           {khataDues.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-400">No pending khata dues.</p>
+            <p className="py-6 text-center text-sm text-slate-400">{t('dash.khata.empty')}</p>
           ) : (
             <ul className="space-y-3.5">
               {khataDues.map((v) => (
@@ -183,7 +189,7 @@ export default function AdminDashboard() {
                   <div className="mt-1.5 flex items-center gap-3">
                     <Bar pct={(v.amount / maxVillageDue) * 100} tone="pending" height="h-1.5" />
                     <span className="shrink-0 text-[11px] text-slate-400">
-                      {v.farmers} farmers · {v.ageDays}d
+                      {t('dash.khata.meta', { farmers: v.farmers, days: v.ageDays })}
                     </span>
                   </div>
                 </li>
@@ -192,9 +198,9 @@ export default function AdminDashboard() {
           )}
         </Panel>
 
-        <Panel title="Machine EMIs" subtitle="Loan schedule & payment status">
+        <Panel title={t('dash.emis')} subtitle={t('dash.emis.sub')}>
           {emis.length === 0 ? (
-            <p className="py-6 text-center text-sm text-slate-400">No active machine EMIs.</p>
+            <p className="py-6 text-center text-sm text-slate-400">{t('dash.emis.empty')}</p>
           ) : (
             <ul className="divide-y divide-slate-100">
               {emis.map((e) => (
@@ -202,7 +208,7 @@ export default function AdminDashboard() {
                   <div className="min-w-0">
                     <p className="truncate text-sm font-semibold text-slate-800">{e.name}</p>
                     <p className="text-xs text-slate-400">
-                      Due {formatDate(e.dueAt)} · <span className="font-mono">{e.id}</span>
+                      {t('dash.emis.due', { date: formatDate(e.dueAt) })} · <span className="font-mono">{e.id}</span>
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-3">
@@ -220,9 +226,9 @@ export default function AdminDashboard() {
 
       {/* Subsidy */}
       <Panel
-        title={`${subsidy.percent}% Harvester Subsidy`}
+        title={t('dash.subsidy.title', { percent: subsidy.percent })}
         subtitle={`${subsidy.scheme} — ${subsidy.machine}`}
-        action={<StatusPill status={subsidy.percent > 0 ? 'ok' : 'info'} label={`${subsidy.percent}% sanctioned`} />}
+        action={<StatusPill status={subsidy.percent > 0 ? 'ok' : 'info'} label={t('dash.subsidy.sanctioned', { percent: subsidy.percent })} />}
       >
         <div className="grid gap-5 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-center">
           <div>
@@ -231,7 +237,9 @@ export default function AdminDashboard() {
                 {subsidy.sanctioned > 0 ? paiseToRupees(subsidy.sanctioned) : `${subsidy.percent}%`}
               </span>
               <span className="text-xs font-semibold text-slate-500">
-                {subsidy.total > 0 ? `of ${paiseToRupees(subsidy.total)} machine cost` : 'of machine cost'}
+                {subsidy.total > 0
+                  ? t('dash.subsidy.ofCost', { amount: paiseToRupees(subsidy.total) })
+                  : t('dash.subsidy.ofCostOnly')}
               </span>
             </div>
             <Bar pct={subsidy.percent} tone="brand" />

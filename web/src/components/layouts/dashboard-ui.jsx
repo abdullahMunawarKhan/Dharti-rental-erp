@@ -3,6 +3,7 @@ import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { ArrowLeft, Bell, ChevronRight, LogOut, Menu, Wheat, X } from 'lucide-react'
 import { LangToggle } from '../Navbar'
 import { supabase } from '../../lib/supabase'
+import { useLang } from '../../lib/i18n'
 import { LiveDot, Pill } from '../ui'
 
 /**
@@ -130,7 +131,8 @@ export function TableShell({ head, children }) {
 }
 
 export function StatusPill({ status, label, live = false }) {
-  const meta = statusMeta(status, label)
+  const { t } = useLang()
+  const meta = statusMeta(status, t, label)
   return (
     <Pill tone={meta.tone} live={live}>
       {meta.label}
@@ -139,34 +141,35 @@ export function StatusPill({ status, label, live = false }) {
 }
 
 /** Local status → theme tone resolver (mirrors lib/format statusBadge). */
-function statusMeta(status, labelOverride) {
+function statusMeta(status, t, labelOverride) {
   const key = String(status ?? '').toLowerCase().trim()
   const map = {
-    available: ['Available', 'available'],
-    active: ['Active', 'available'],
-    paid: ['Paid', 'available'],
-    completed: ['Completed', 'available'],
-    sent: ['Sent', 'available'],
-    resolved: ['Resolved', 'available'],
-    ok: ['OK', 'available'],
-    in_progress: ['In Progress', 'info'],
-    scheduled: ['Scheduled', 'info'],
-    assigned: ['Assigned', 'info'],
-    pending: ['Pending', 'pending'],
-    queued: ['Queued', 'pending'],
-    due: ['Due', 'pending'],
-    partial: ['Partial', 'pending'],
-    reorder: ['Reorder', 'repair'],
-    under_repair: ['Under Repair', 'repair'],
-    breakdown: ['Breakdown', 'repair'],
-    overdue: ['Overdue', 'repair'],
-    unpaid: ['Unpaid', 'repair'],
-    failed: ['Failed', 'repair'],
-    late: ['Late', 'repair'],
-    damaged: ['Damaged', 'repair'],
+    available: ['status.available', 'available'],
+    active: ['status.active', 'available'],
+    paid: ['status.paid', 'available'],
+    completed: ['status.completed', 'available'],
+    sent: ['status.sent', 'available'],
+    resolved: ['status.resolved', 'available'],
+    ok: ['status.ok', 'available'],
+    in_progress: ['status.inProgress', 'info'],
+    scheduled: ['status.scheduled', 'info'],
+    assigned: ['status.assigned', 'info'],
+    pending: ['status.pending', 'pending'],
+    queued: ['status.queued', 'pending'],
+    due: ['status.due', 'pending'],
+    partial: ['status.partial', 'pending'],
+    reorder: ['status.reorder', 'repair'],
+    under_repair: ['status.underRepair', 'repair'],
+    breakdown: ['status.breakdown', 'repair'],
+    overdue: ['status.overdue', 'repair'],
+    unpaid: ['status.unpaid', 'repair'],
+    failed: ['status.failed', 'repair'],
+    late: ['status.late', 'repair'],
+    damaged: ['status.damaged', 'repair'],
   }
-  const [label, tone] = map[key] ?? [status || '—', 'neutral']
-  return { label: labelOverride ?? label, tone }
+  const [labelKey, tone] = map[key] ?? [null, 'neutral']
+  const fallback = labelKey ? t(labelKey) : status || '—'
+  return { label: labelOverride ?? fallback, tone }
 }
 
 /** First-letter initials (max 2 words) for the avatar chip. */
@@ -215,6 +218,7 @@ export function Button({ as: As = 'button', variant = 'primary', size = 'md', cl
  * under the brand mark.
  */
 export function DashboardShell({ nav, role, children }) {
+  const { t } = useLang()
   const [open, setOpen] = useState(false)
   const [profile, setProfile] = useState(null)
   const navigate = useNavigate()
@@ -264,7 +268,7 @@ export function DashboardShell({ nav, role, children }) {
       {open ? (
         <button
           type="button"
-          aria-label="Close menu"
+          aria-label={t('console.closeMenu')}
           onClick={() => setOpen(false)}
           className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-sm lg:hidden"
         />
@@ -294,7 +298,7 @@ export function DashboardShell({ nav, role, children }) {
             type="button"
             onClick={() => setOpen(false)}
             className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100 lg:hidden"
-            aria-label="Close menu"
+            aria-label={t('console.closeMenu')}
           >
             <X className="h-4 w-4" />
           </button>
@@ -328,7 +332,7 @@ export function DashboardShell({ nav, role, children }) {
             className="flex items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 transition-colors hover:bg-slate-50 hover:text-slate-900"
           >
             <ArrowLeft className="h-4 w-4" />
-            Back to landing page
+            {t('console.backToLanding')}
           </Link>
           <button
             type="button"
@@ -336,7 +340,7 @@ export function DashboardShell({ nav, role, children }) {
             className="mt-1 flex w-full items-center gap-2 rounded-xl px-3 py-2.5 text-sm font-semibold text-slate-500 transition-colors hover:bg-red-50 hover:text-red-600"
           >
             <LogOut className="h-4 w-4" />
-            Sign Out
+            {t('console.signOut')}
           </button>
         </div>
       </aside>
@@ -348,17 +352,17 @@ export function DashboardShell({ nav, role, children }) {
             type="button"
             onClick={() => setOpen(true)}
             className="grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 lg:hidden"
-            aria-label="Open menu"
+            aria-label={t('console.openMenu')}
           >
             <Menu className="h-4.5 w-4.5" />
           </button>
 
           <div className="flex items-center gap-2 text-sm">
             <LiveDot tone="available" />
-            <span className="font-semibold text-slate-700">Live</span>
+            <span className="font-semibold text-slate-700">{t('common.live')}</span>
             <span className="hidden text-slate-300 sm:inline">·</span>
             <span className="hidden text-slate-500 sm:inline">
-              40 villages · Indore cluster
+              {t('console.cluster')}
             </span>
           </div>
 
@@ -366,7 +370,7 @@ export function DashboardShell({ nav, role, children }) {
             <button
               type="button"
               className="relative grid h-9 w-9 place-items-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50"
-              aria-label="Notifications"
+              aria-label={t('console.notifications')}
             >
               <Bell className="h-4.5 w-4.5" />
               <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-red-500 ring-2 ring-white" />
