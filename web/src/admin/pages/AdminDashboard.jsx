@@ -48,7 +48,18 @@ export default function AdminDashboard() {
     )
   }
 
-  const { owner, todayCounts, revenue, netProfit, netProfitPerMachine, khataDues, emis, subsidy } = data
+  const {
+    owner,
+    todayCounts,
+    revenue,
+    netProfit,
+    netProfitPerMachine,
+    khataDues,
+    emis,
+    subsidy,
+    operatorPayables,
+    revenueByService,
+  } = data
   const khataTotal = khataDues.reduce((sum, v) => sum + v.amount, 0)
   const maxVillageDue = Math.max(...khataDues.map((v) => v.amount), 1)
 
@@ -114,6 +125,7 @@ export default function AdminDashboard() {
           <div className="mt-4 space-y-2 border-t border-slate-100 pt-4 text-sm">
             <Row label={t('common.today')} value={paiseToRupees(netProfit.today)} />
             <Row label={t('common.month')} value={paiseToRupees(netProfit.month)} />
+            <Row label={t('dash.opCost')} value={paiseToRupees(netProfit.operatorCostMonth)} />
           </div>
         </Panel>
       </div>
@@ -213,6 +225,76 @@ export default function AdminDashboard() {
                       {paiseToRupees(e.amount)}
                     </span>
                     <StatusPill status={e.status} />
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Panel>
+      </div>
+
+      {/* Revenue by service + operator payables */}
+      <div className="grid gap-4 lg:grid-cols-2">
+        <Panel
+          title={t('dash.revService')}
+          subtitle={t('dash.revService.sub')}
+          bodyClass="!px-0 !py-0"
+        >
+          {revenueByService.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-400">{t('dash.revService.empty')}</p>
+          ) : (
+            <TableShell
+              head={
+                <>
+                  <Th>{t('col.service')}</Th>
+                  <Th>{t('col.basis')}</Th>
+                  <Th className="text-right">{t('col.revenue')}</Th>
+                </>
+              }
+            >
+              {revenueByService.map((s) => (
+                <tr key={s.service} className="hover:bg-slate-50/70">
+                  <Td className="font-semibold text-slate-900">{s.service}</Td>
+                  <Td className="text-slate-500">
+                    {s.quantity} {s.unit}
+                  </Td>
+                  <Td className="text-right font-mono font-semibold text-slate-900">
+                    {paiseToRupees(s.revenue)}
+                  </Td>
+                </tr>
+              ))}
+            </TableShell>
+          )}
+        </Panel>
+
+        <Panel
+          title={t('dash.opPayables')}
+          subtitle={t('dash.opPayables.sub')}
+          action={
+            <span className="font-mono text-sm font-bold text-slate-900">
+              {paiseToRupees(operatorPayables.due)}
+            </span>
+          }
+        >
+          {operatorPayables.rows.length === 0 ? (
+            <p className="py-6 text-center text-sm text-slate-400">{t('dash.opPayables.empty')}</p>
+          ) : (
+            <ul className="divide-y divide-slate-100">
+              {operatorPayables.rows.map((o) => (
+                <li key={o.id} className="flex items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
+                  <div className="min-w-0">
+                    <p className="truncate text-sm font-semibold text-slate-800">
+                      {o.operator} · <span className="font-normal text-slate-500">{o.service}</span>
+                    </p>
+                    <p className="text-xs text-slate-400">
+                      {o.basis} · <span className="font-mono">{o.id}</span>
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-3">
+                    <span className="font-mono text-sm font-semibold text-slate-900">
+                      {paiseToRupees(o.amount)}
+                    </span>
+                    <StatusPill status={o.status} />
                   </div>
                 </li>
               ))}
