@@ -2,14 +2,14 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
+    """Read from server/.env (never committed). See .env.example."""
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
-    database_url: str = "postgresql+psycopg://postgres:postgres@localhost:5432/agri"
-    agent_link_secret: str
-    supabase_url: str  # e.g. https://<project-ref>.supabase.co
-    supabase_jwt_secret: str | None = None  # only for projects still issuing legacy HS256 JWTs
-    cors_origins: str = "http://localhost:5173,http://localhost:5174"
-    travel_minutes: int = 30  # flat travel time between villages
+    database_url: str  # Supabase session pooler, postgresql+psycopg://...
+    supabase_url: str  # https://<project>.supabase.co
+    supabase_secret_key: str  # sb_secret_...: server only (creates accounts, uploads photos)
+    agent_link_secret: str  # shared with the voice agent
+    login_domain: str = "dharti.app"  # phone 9000000001 logs in as 9000000001@dharti.app
 
 
 settings = Settings()

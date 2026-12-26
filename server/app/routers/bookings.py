@@ -1,40 +1,51 @@
-import uuid
-from datetime import date, datetime, timedelta
+"""Bookings: the queue (oldest request first), confirming with machine + operator, and the day schedule.
+
+Double booking is refused by PostgreSQL itself (EXCLUDE constraints on the generated `slot`, travel included),
+so two staff confirming at the same moment can never both win.
+"""
+from datetime import date, datetime, time, timedelta
+from decimal import Decimal
+from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
-from sqlalchemy.dialects.postgresql import Range
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
-from ..config import settings
+from ..app_settings import setting
 from ..db import get_db
-from ..models import Booking, Machine, Profile
+from ..models import ACTIVE, Booking, Farmer, FarmerField, Machine, Operator, Profile
 from ..security import require
 
-router = APIRouter(prefix="/bookings", tags=["bookings"], dependencies=[Depends(require("owner", "staff"))])
+router = APIRouter(tags=["bookings"])
+staff = require("owner", "staff")
+IST = ZoneInfo("Asia/Kolkata")
 
-# service -> (needs a tractor, implement type it needs)
+# service -> (main machine type, implement type or None)
 NEEDS = {
-    "rotavator": (True, None),
-    "seed_drill": (True, "seed_drill"),
-    "harvester": (False, "harvester"),
-    "straw_reaper": (True, "straw_reaper"),  # assumption: the PS does not say a tractor pulls it
+    "rotavator": ("tractor", "rotavator"),
+    "seed_drill": ("tractor", "seed_drill"),
+    "harvester": ("harvester", None),
+    "straw_reaper": ("tractor", "straw_reaper"),  # assumption: the problem statement does not say
 }
+SERVICES = (*NEEDS, "small_tool")
 
 
 class BookingIn(BaseModel):
     farmer_id: int
     service: str
+    field_id: int | None = None
     preferred_date: date | None = None
+    estimated_acres: Decimal | None = Field(default=None, gt=0)
+    notes: str | None = None
 
 
 class ConfirmIn(BaseModel):
     start: AwareDatetime
-    hours: float = Field(gt=0, le=14)
-    operator_id: uuid.UUID
-    tractor_id: int | None = None
+    hours: Decimal = Field(gt=0, le=14)
+    operator_id: int
+    machine_id: int
     implement_id: int | None = None
 
 
@@ -42,70 +53,155 @@ class BookingOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: int
     farmer_id: int | None
+    farmer_name: str | None = None
+    field_id: int | None
+    call_id: int | None
     service: str
-    status: str
     source: str
+    village_id: int | None
+    village_name: str | None = None
     preferred_date: date | None
     details: dict
-    tractor_id: int | None
+    machine_id: int | None
     implement_id: int | None
-    operator_id: uuid.UUID | None
+    operator_id: int | None
+    dispatch_at: datetime | None
+    scheduled_start: datetime | None
+    scheduled_end: datetime | None
+    estimated_acres: Decimal | None
+    estimated_hours: Decimal | None
+    delivery_eta_mins: int | None
+    status: str
+    notes: str | None
     created_at: datetime
 
 
-@router.get("", response_model=list[BookingOut])
-def list_bookings(db: Session = Depends(get_db)):
-    return db.scalars(select(Booking).order_by(Booking.created_at)).all()  # oldest request first
+def out(b: Booking) -> BookingOut:
+    o = BookingOut.model_validate(b)
+    o.farmer_name = b.farmer.name if b.farmer else None
+    o.village_name = b.village.name if b.village else None
+    return o
 
 
-@router.post("", response_model=BookingOut, status_code=201)
-def add_booking(body: BookingIn, db: Session = Depends(get_db)):
-    if body.service not in NEEDS:
-        raise HTTPException(422, "Unknown service")
-    booking = Booking(**body.model_dump())
-    db.add(booking)
-    try:
-        db.commit()
-    except IntegrityError:
+@router.get("/bookings", response_model=list[BookingOut], dependencies=[Depends(staff)])
+def list_bookings(status: str | None = None, db: Session = Depends(get_db)):
+    q = select(Booking).order_by(Booking.created_at)  # fair order: oldest request first
+    if status:
+        q = q.where(Booking.status == status)
+    return [out(b) for b in db.scalars(q).all()]
+
+
+@router.post("/bookings", response_model=BookingOut, status_code=201)
+def add_booking(body: BookingIn, user: Profile = Depends(staff), db: Session = Depends(get_db)):
+    if body.service not in SERVICES:
+        raise HTTPException(422, f"service must be one of {', '.join(SERVICES)}")
+    farmer = db.get(Farmer, body.farmer_id)
+    if not farmer:
         raise HTTPException(422, "Farmer does not exist")
+    field = db.get(FarmerField, body.field_id) if body.field_id else None
+    if body.field_id and (not field or field.farmer_id != farmer.id):
+        raise HTTPException(422, "That field does not belong to this farmer")
+    booking = Booking(**body.model_dump(), source="staff", created_by=user.id,
+                      village_id=(field.village_id if field else None) or farmer.village_id)
+    if field and not body.estimated_acres:
+        booking.estimated_acres = field.area_acres
+    db.add(booking)
+    db.commit()
     db.refresh(booking)
-    return booking
+    return out(booking)
 
 
 def check_machine(db: Session, machine_id: int | None, kind: str | None) -> None:
     if kind is None:
         if machine_id is not None:
-            raise HTTPException(422, "This service does not use that machine")
+            raise HTTPException(422, "This service does not use an implement")
         return
     machine = db.get(Machine, machine_id) if machine_id else None
     if not machine or machine.type != kind:
-        raise HTTPException(422, f"Choose a {kind}")
+        raise HTTPException(422, f"Choose a {kind.replace('_', ' ')}")
+    if machine.status == "under_repair":
+        raise HTTPException(422, f"{machine.name} is under repair")
 
 
-@router.post("/{booking_id}/confirm", response_model=BookingOut)
+def travel_minutes(db: Session, booking: Booking, machine_id: int, start: datetime) -> int:
+    """Travel from the machine's previous job that day (same village / same cluster / other), else from the yard."""
+    prev = db.scalar(select(Booking).where(
+        Booking.machine_id == machine_id, Booking.id != booking.id, Booking.status.in_((*ACTIVE, "done", "billed")),
+        Booking.scheduled_end <= start, Booking.scheduled_end > start - timedelta(hours=12),
+    ).order_by(Booking.scheduled_end.desc()).limit(1))
+    here = booking.village
+    there = prev.village if prev else None
+    if here and there and here.id == there.id:
+        key = "travel_same_village_mins"
+    elif here and there and here.cluster == there.cluster:
+        key = "travel_same_cluster_mins"
+    else:
+        key = "travel_other_cluster_mins"
+    return int(setting(db, key))
+
+
+@router.post("/bookings/{booking_id}/confirm", response_model=BookingOut, dependencies=[Depends(staff)])
 def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
-    booking = db.get(Booking, booking_id, with_for_update=True)
+    booking = db.get(Booking, booking_id, with_for_update={"of": Booking})
     if not booking:
         raise HTTPException(404, "No such booking")
     if booking.status != "draft":
         raise HTTPException(409, "Only a draft can be confirmed")
-    if not booking.farmer_id or booking.service not in NEEDS:
-        raise HTTPException(422, "Set the farmer and service first")
-    needs_tractor, implement = NEEDS[booking.service]
-    check_machine(db, body.tractor_id, "tractor" if needs_tractor else None)
-    check_machine(db, body.implement_id, implement)
-    operator = db.get(Profile, body.operator_id)
-    if not operator or operator.role != "operator":
-        raise HTTPException(422, "Choose an operator")
+    if booking.service == "small_tool":
+        raise HTTPException(422, "Small tools are checked out on the Tool rentals screen")
+    if not booking.farmer_id:
+        raise HTTPException(422, "Set the farmer first")
+    machine_kind, implement_kind = NEEDS[booking.service]
+    check_machine(db, body.machine_id, machine_kind)
+    check_machine(db, body.implement_id, implement_kind)
+    operator = db.get(Operator, body.operator_id)
+    if not operator or operator.status != "active":
+        raise HTTPException(422, "Choose an active operator")
 
-    travel = timedelta(minutes=settings.travel_minutes)
-    booking.slot = Range(body.start - travel, body.start + timedelta(hours=body.hours))
-    booking.tractor_id = body.tractor_id
-    booking.implement_id = body.implement_id
-    booking.operator_id = body.operator_id
+    travel = travel_minutes(db, booking, body.machine_id, body.start)
+    booking.dispatch_at = body.start - timedelta(minutes=travel)
+    booking.scheduled_start = body.start
+    booking.scheduled_end = body.start + timedelta(hours=float(body.hours))
+    booking.estimated_hours = body.hours
+    booking.delivery_eta_mins = travel
+    booking.machine_id, booking.implement_id, booking.operator_id = body.machine_id, body.implement_id, body.operator_id
     booking.status = "confirmed"
     try:
         db.commit()
-    except IntegrityError:
-        raise HTTPException(409, "That machine or operator is already booked at this time")
-    return booking
+    except IntegrityError as e:
+        db.rollback()
+        constraint = getattr(getattr(e.orig, "diag", None), "constraint_name", "") or ""
+        if constraint.startswith("no_double"):
+            raise HTTPException(409, "That machine or operator is already booked at this time")
+        raise HTTPException(422, f"Booking rejected by the database ({constraint or 'constraint'})")
+    db.refresh(booking)
+    return out(booking)
+
+
+class ScheduleItem(BookingOut):
+    machine_name: str | None = None
+    implement_name: str | None = None
+    operator_name: str | None = None
+
+
+@router.get("/schedule", response_model=list[ScheduleItem], dependencies=[Depends(staff)])
+def schedule(date: date, db: Session = Depends(get_db)):
+    """Everything holding a machine on that day (India time), travel included, earliest first."""
+    day_start = datetime.combine(date, time.min, IST)
+    day_end = day_start + timedelta(days=1)
+    implement = aliased(Machine)
+    rows = db.execute(
+        select(Booking, Machine.name, implement.name, Operator.name)
+        .outerjoin(Machine, Machine.id == Booking.machine_id)
+        .outerjoin(implement, implement.id == Booking.implement_id)
+        .outerjoin(Operator, Operator.id == Booking.operator_id)
+        .where(Booking.status.in_((*ACTIVE, "done", "billed")),
+               Booking.dispatch_at < day_end, Booking.scheduled_end > day_start)
+        .order_by(Booking.dispatch_at)
+    ).all()
+    items = []
+    for b, machine_name, implement_name, operator_name in rows:
+        item = ScheduleItem(**out(b).model_dump(), machine_name=machine_name, implement_name=implement_name,
+                            operator_name=operator_name)
+        items.append(item)
+    return items

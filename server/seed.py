@@ -1,30 +1,23 @@
-"""Demo fleet. Run once from server/: python seed.py
+"""Apply server/sql/*.sql to the database in name order: schema, hardening, demo data.
 
-Profiles (owner / staff / operator) live in Supabase Auth and are created in web/, so this
-only seeds the machines table.
+Every file is safe to run again (IF NOT EXISTS / ON CONFLICT DO NOTHING), so this never wipes data.
+The shared Supabase database is already set up; you only need this after someone adds a new SQL file.
+Run from server/:  python seed.py
 """
-from sqlalchemy import select
+from pathlib import Path
 
-from app.db import SessionLocal
-from app.models import Machine
+import psycopg
 
-FLEET = {"tractor": 8, "seed_drill": 5, "harvester": 2, "straw_reaper": 2}
-ENGINE = {"tractor", "harvester"}
+from app.config import settings
 
 
-def seed():
-    with SessionLocal() as db:
-        if db.scalar(select(Machine)):
-            print("already seeded")
-            return
-        db.add_all(
-            Machine(type=t, name=f"{t}-{n}", status="available", has_engine=t in ENGINE)
-            for t, count in FLEET.items()
-            for n in range(1, count + 1)
-        )
-        db.commit()
-        print(f"seeded {sum(FLEET.values())} machines")
+def main() -> None:
+    url = settings.database_url.replace("postgresql+psycopg://", "postgresql://")
+    with psycopg.connect(url, autocommit=True) as conn:
+        for path in sorted((Path(__file__).parent / "sql").glob("*.sql")):
+            conn.execute(path.read_text(encoding="utf-8"))
+            print("applied", path.name)
 
 
 if __name__ == "__main__":
-    seed()
+    main()

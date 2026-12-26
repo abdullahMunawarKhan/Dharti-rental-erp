@@ -1,18 +1,19 @@
 # Dharti Agri Rentals
 
-See SPEC.md for the plan.
+See SPEC.md for the plan, docs/ for each person's brief.
 
-## Run the backend
+## Run the backend (FastAPI on the shared Supabase project)
 ```
-docker compose up -d
 cd server
 python -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-copy .env.example .env      (then change both secrets)
-python seed.py
+copy .env.example .env        then fill in the real values (Sarthak shares them privately; never commit .env)
 uvicorn app.main:app --reload
 ```
-API docs: http://localhost:8000/docs
+API docs: http://localhost:8000/docs. In Swagger, call `POST /auth/login` (demo staff `9000000002` / `demo1234`),
+then "Authorize" with the returned token.
 
-No Docker? Install PostgreSQL 16, create a database called `agri`, and set DATABASE_URL in server/.env.
+- The database is the shared Supabase project: **never drop it**. The schema is in `server/sql/` (applied in name
+  order by `python seed.py`, which is safe to re-run). Change a table with a new numbered SQL file.
+- Check everything still works: `python -m tests.smoke` (creates its own test data and deletes it afterwards).
