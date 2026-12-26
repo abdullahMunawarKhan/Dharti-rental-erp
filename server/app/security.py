@@ -1,11 +1,14 @@
+"""Login checks. Users log in with Supabase Auth; every API call carries the Supabase access token.
+
+The token is verified with the project's public signing keys (JWKS), then the user's role is read from
+`profiles`. Routes use require("owner", "staff") and get the logged-in Profile back.
+"""
 import re
 import uuid
-from functools import lru_cache
 
 import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from jwt import PyJWKClient
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -13,16 +16,7 @@ from .db import get_db
 from .models import Profile
 
 bearer = HTTPBearer()
-
-JWKS_URL = f"{settings.supabase_url}/auth/v1/.well-known/jwks.json"
-ASYMMETRIC = ("RS256", "ES256")
-AUDIENCE = "authenticated"
-
-
-@lru_cache(maxsize=1)
-def _jwks_client() -> PyJWKClient:
-    """One client for the process, so PyJWKClient's key cache is shared across requests."""
-    return PyJWKClient(JWKS_URL, cache_keys=True)
+_jwks = jwt.PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json", cache_jwk_set=True, lifespan=3600)
 
 
 def number_key(number: str | None) -> str:
@@ -31,38 +25,29 @@ def number_key(number: str | None) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
-def decode_supabase_token(token: str) -> dict:
-    """Verify a Supabase access token against the project's JWKS (or the legacy HS256 secret)."""
-    try:
-        alg = jwt.get_unverified_header(token).get("alg", "")
-        if alg in ASYMMETRIC:
-            key = _jwks_client().get_signing_key_from_jwt(token).key
-        elif alg == "HS256" and settings.supabase_jwt_secret:
-            key = settings.supabase_jwt_secret
-        else:
-            raise HTTPException(401, "Unsupported token algorithm")
-        return jwt.decode(token, key, algorithms=[alg], audience=AUDIENCE)
-    except jwt.PyJWTError:
-        raise HTTPException(401, "Invalid or expired token")
+def login_email(phone: str) -> str:
+    return f"{phone}@{settings.login_domain}"
 
 
-def get_current_profile(credentials: HTTPAuthorizationCredentials = Depends(bearer),
-                        db: Session = Depends(get_db)) -> Profile:
-    payload = decode_supabase_token(credentials.credentials)
-    try:
-        sub = uuid.UUID(str(payload["sub"]))
-    except (KeyError, ValueError):
-        raise HTTPException(401, "Token has no valid subject")
-    profile = db.get(Profile, sub)
-    if not profile:
-        raise HTTPException(403, "No profile for this account")
-    return profile
+def user_id_from_token(token: str) -> uuid.UUID:
+    key = _jwks.get_signing_key_from_jwt(token).key
+    # leeway: small clock differences between this machine and Supabase must not reject a fresh token
+    claims = jwt.decode(token, key, algorithms=["ES256", "RS256"], audience="authenticated", leeway=60)
+    return uuid.UUID(claims["sub"])
 
 
 def require(*roles: str):
-    def current_profile(profile: Profile = Depends(get_current_profile)) -> Profile:
-        if profile.role not in roles:
+    def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)) -> Profile:
+        try:
+            uid = user_id_from_token(cred.credentials)
+        except (jwt.PyJWTError, KeyError, ValueError):
+            raise HTTPException(401, "Invalid or expired token")
+        user = db.get(Profile, uid)
+        if not user or user.role not in roles:
             raise HTTPException(403, "Not allowed")
-        return profile
+        return user
 
-    return current_profile
+    return current_user
+
+
+ANY_USER = ("owner", "staff", "operator", "farmer")

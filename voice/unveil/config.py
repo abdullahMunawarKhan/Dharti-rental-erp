@@ -35,6 +35,10 @@ class Config:
     stt_languages: str = field(default_factory=lambda: os.getenv("PRISMA_LANGUAGES", "hi-IN,en-IN,mr-IN"))  # expected caller languages
     # LiveKit agent: official Gnani plugin (livekit-agents[gnani]) with livekit-agent/gnani_v3.py on top, which
     # makes it send the STT model (Gnani defaults to Prisma v2.5 without it). hi-IN covers Hinglish.
+    # Which speech-to-text hears the farmer: "deepgram" (LiveKit Inference, no extra key) or "gnani".
+    stt_provider: str = field(default_factory=lambda: os.getenv("STT_PROVIDER", "deepgram").strip().lower())
+    deepgram_model: str = field(default_factory=lambda: os.getenv("DEEPGRAM_STT_MODEL", "deepgram/nova-3"))
+    deepgram_language: str = field(default_factory=lambda: os.getenv("DEEPGRAM_STT_LANGUAGE", "hi"))
     stt_model: str = field(default_factory=lambda: os.getenv("GNANI_STT_MODEL", "prisma-v3.0"))
     stt_language: str = field(default_factory=lambda: os.getenv("GNANI_STT_LANGUAGE", "hi-IN"))
     tts_model: str = field(default_factory=lambda: os.getenv("GNANI_TTS_MODEL", "timbre-v3.0"))
