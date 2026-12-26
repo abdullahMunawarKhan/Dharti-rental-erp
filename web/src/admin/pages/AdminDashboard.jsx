@@ -15,7 +15,6 @@ import {
 import { Link } from 'react-router-dom'
 import { LIVE_TABLES, useLiveApi } from '../../lib/realtime'
 import { useLang } from '../../lib/i18n'
-import RequestIntake from '../components/RequestIntake'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
   Bar,
@@ -88,9 +87,6 @@ export default function AdminDashboard() {
         <Kpi label={t('dash.kpi.missedCalls')} value={todayCounts.missedCalls} tone="pending" icon={PhoneMissed} />
         <Kpi label={t('dash.kpi.recovered')} value={todayCounts.recovered} tone="available" icon={HandCoins} />
       </div>
-
-      {/* Live request intake — manual, upload and scan all sync here instantly */}
-      <RequestIntake onCreated={reload} />
 
       {/* Revenue + net profit */}
       <div className="grid gap-4 lg:grid-cols-3">
