@@ -14,6 +14,35 @@ Who else is working:
 
 ---
 
+## Done so far (tracked from Abdullah's git history)
+
+Branch `abdullah`, HEAD `a64bd00` (26–27 Dec). Every commit below is authored by Abdullah:
+
+| Commit | Date | What it delivers |
+|---|---|---|
+| `2ff00db` | 26 Dec | `app/models_ops.py`; first cut of `routers/fleet.py`, `jobs.py`, `tools.py` (machine / operator lists) |
+| `3d1a81a` | 26 Dec | `routers/billing.py` (invoices + payments), `diesel.py`, full Fleet Health in `fleet.py`, tool-return billing — **steps 3–6** |
+| `b68270f` | 26 Dec | `routers/dashboard.py`, `tests/money.py`, `docs/progress.md` — **step 7 + tests** |
+| `6a063ed` | 26 Dec | farmer-app backend `routers/farmer_app.py` + farmer dashboard web build (extra) |
+| `a64bd00` | 27 Dec | staff console wired to the real database: bookings, dispatch, operators, resources, small tools, the Billing page **and operator billing**, receipts; SQL `003`–`007` |
+
+Step checklist (original spec in §4):
+
+- [x] **Step 1 — lists.** `GET /machines`, `GET /operators`, `PATCH /machines/{id}/status`; `under_repair` → 422 in `bookings.check_machine`.
+- [~] **Step 2 — job log (partial).** `GET /jobs`, `POST /jobs/start`, `PATCH /jobs/{job_id}/finish` (route names differ from the plan; one log per booking → 409). **Not yet:** engine-hours accrual on finish, invoice + booking `billed` inside the finish transaction, Supabase Storage photo upload + signed URL, `POST /jobs/{id}/farmer-confirm`.
+- [x] **Step 3 — invoices & payments.** `GET /invoices` (from the balance view), `POST /invoices`, `POST /invoices/from-job/{job_id}`, `POST /payments` (refuses overpayment). `release_booking()` sets `billed` and frees machine / implement / operator.
+- [x] **Step 4 — diesel.** `GET /diesel`, `POST /diesel` (`cost = litres × diesel_price_per_litre_paise`).
+- [x] **Step 5 — small tools.** `GET /tools`, `POST /tools/rentals`, `PATCH /tools/rentals/{id}/return`, plus `GET/POST/PATCH /tools/small*` (allocate, extra-days, return, rate).
+- [x] **Step 6 — Fleet Health.** `POST /machines/{id}/breakdown` (sets `under_repair` + Hindi outbox), `GET /fleet/health`, `POST /breakdowns/{id}/reassign`, `POST /repairs`, `GET /spares`, `POST /spares/{id}/use`.
+- [x] **Step 7 — dashboard.** `GET /dashboard` (income / dues per machine & village, net profit, today's counts) and `GET /dispatch`.
+- [~] **Done when — tests.** `tests/money.py` exists; the exact rupee assertions from §5 still need to be enforced.
+
+**Extra, beyond the plan:** operator billing (₹150/hr, 12 hrs/day for per-acre services) → `sql/007_operator_billing.sql`, `GET /operator-bills`, `POST /operator-bills/{id}/pay`, shown as its own section on the Billing page; farmer-app backend `farmer_app.py`; the whole staff console and receipts in `web/`.
+
+**Uncommitted in the working tree** (modified, not yet committed): `README.md`, `server/seed.py`, `web/src/index.css`, `web/src/manager/pages/OutboxAlerts.jsx`.
+
+---
+
 ## 0. Decisions already made, and why (do not undo these)
 
 These were discussed and agreed on 26 Dec. If you or your AI assistant think one of them is wrong, ask Sarthak
@@ -93,13 +122,13 @@ few (load what you need in one query, avoid loops of queries).
 
 ## 4. What to build, in this order
 
-### Step 1: lists Sanskar needs right away (small)
+### Step 1: lists Sanskar needs right away (small) — DONE
 - `GET /machines`: id, name, type, has_engine, engine_hours, next_service_hours, status.
 - `GET /operators`: rows from the `operators` table (id, name, phone, status).
 - In `check_machine()` in `bookings.py`: an `under_repair` machine gives 422 "Machine is under repair".
   Tell Sarthak (it is his file).
 
-### Step 2: job log (staff logs on behalf of the operator)
+### Step 2: job log (staff logs on behalf of the operator) — PARTIAL
 Table `job_logs`. Routes (owner, staff):
 - `POST /jobs/{booking_id}/start`: booking must be `confirmed`. Body: `start_hours`. Uses the booking's operator.
   Sets booking `in_progress`.
@@ -111,16 +140,16 @@ Table `job_logs`. Routes (owner, staff):
 - `POST /jobs/{booking_id}/farmer-confirm`: sets `farmer_confirmed_at`.
 - When a photo is read, return a signed URL (it is a private bucket).
 
-### Step 3: invoices and payments (the khata)
+### Step 3: invoices and payments (the khata) — DONE
 Tables `invoices`, `payments`, view `v_invoice_balances` (paid and due per invoice).
 - `GET /invoices?farmer_id=&unpaid=true`: from the view.
 - `POST /payments` body: invoice_id, amount_paise, method `cash | upi`. Refuse more than the due amount.
 
-### Step 4: diesel
+### Step 4: diesel — DONE
 Table `diesel_logs`. `POST /diesel` body: machine_id, litres, optional booking_id.
 Cost = litres × `diesel_price_per_litre_paise`.
 
-### Step 5: tool rentals (self-pickup, no delivery)
+### Step 5: tool rentals (self-pickup, no delivery) — DONE
 Tables `tools`, `tool_rentals`.
 - `POST /tools/{id}/checkout` body: farmer_id, due_at, optional booking_id, condition_out. Tool must be `available`.
 - `POST /tools/{id}/return` body: damage_paise, condition_in, note. Late days = full or part days after `due_at`,
@@ -131,7 +160,7 @@ Tables `tools`, `tool_rentals`.
 - Voice calls for small tools create a draft booking with `service = 'small_tool'`. Staff turn it into a
   checkout with `booking_id` set; then mark that booking `done`.
 
-### Step 6: Fleet Health
+### Step 6: Fleet Health — DONE
 Tables `breakdowns`, `repairs`, `spare_parts`, `spare_usage`, `outbox`.
 - `POST /machines/{id}/breakdown` (staff reports it for the operator): creates the breakdown and **sets the
   machine `under_repair` at once**. Returns the farmers waiting on that machine (its future confirmed bookings).
@@ -150,7 +179,7 @@ Tables `breakdowns`, `repairs`, `spare_parts`, `spare_usage`, `outbox`.
 - **Demo data** (add to the seed, coordinate with Sarthak): harvester-1 **80 engine hours past service**, belt
   stock 0, three confirmed bookings on harvester-1 for the coming days.
 
-### Step 7: dashboard
+### Step 7: dashboard — DONE
 `GET /dashboard` (owner, staff):
 - income (payments received) and dues, **per machine** and **per village**
 - **net profit per machine** = invoiced revenue − diesel cost − repair costs − spare costs
@@ -160,8 +189,9 @@ Tables `breakdowns`, `repairs`, `spare_parts`, `spare_usage`, `outbox`.
 - today's counts: drafts waiting, jobs in progress, machines under repair.
 
 ## 5. Done when
-Add `tests/money.py` (same style as `tests/smoke.py`). The database is shared, so the test creates its own
-farmer, bookings and tools and checks only those. It proves:
+`tests/money.py` is written (`b68270f`), same style as `tests/smoke.py`. The database is shared, so the test
+creates its own farmer, bookings and tools and checks only those. Confirm it proves (tighten the assertions
+where they are still loose):
 1. A 3.5-hour rotavator job bills exactly `350000` paise; a 2.5-acre seed drill job bills `225000`.
 2. A payment reduces the due; overpaying is refused.
 3. A sprayer kept 3 days, returned 2 days late with ₹200 damage: rent `90000`,
@@ -177,3 +207,6 @@ Health demo (breakdown → red alert, "Belt stock: 0", 3 farmers waiting → rea
 Repo: https://github.com/abdullahMunawarKhan/Dharti-rental-erp (being set up with `server/`, `voice/`, `web/`,
 `android/`, `docs/`). Work on your own branch, commit from your own account, open pull requests into `main`.
 Never commit `.env*` files or keys.
+
+Current state: on branch `abdullah`, HEAD `a64bd00`; `main` is at `e1bbbd5` (merge of the frontend into
+`web/`). `a64bd00` is **not merged into `main` yet** — open the PR when ready.
