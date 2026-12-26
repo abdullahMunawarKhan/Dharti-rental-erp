@@ -1,3 +1,4 @@
+import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Advisory from './components/Advisory'
 import Analytics from './components/Analytics'
 import BeforeAfter from './components/BeforeAfter'
@@ -9,26 +10,69 @@ import Hero from './components/Hero'
 import Modules from './components/Modules'
 import Navbar from './components/Navbar'
 import Services from './components/Services'
+import AdminLayout from './components/layouts/AdminLayout'
+import ManagerLayout from './components/layouts/ManagerLayout'
+import AdminDashboard from './admin/pages/AdminDashboard'
+import Financials from './admin/pages/Financials'
+import AdminFleetHealth from './admin/pages/FleetHealth'
+import Reports from './admin/pages/Reports'
+import DispatchBoard from './manager/pages/DispatchBoard'
+import Bookings from './manager/pages/Bookings'
+import Farmers from './manager/pages/Farmers'
+import SmallTools from './manager/pages/SmallTools'
+import JobLogs from './manager/pages/JobLogs'
+import OutboxAlerts from './manager/pages/OutboxAlerts'
 import { LangProvider } from './lib/i18n'
+
+/** Marketing landing page — unchanged, composed from the existing sections. */
+function LandingPage() {
+  return (
+    <div className="min-h-screen bg-white">
+      <Navbar />
+      <main>
+        <Hero />
+        <BeforeAfter />
+        <Services />
+        <Modules />
+        <FarmerApp />
+        <ControllerDashboard />
+        <FleetHealth />
+        <Advisory />
+        <Analytics />
+      </main>
+      <Footer />
+    </div>
+  )
+}
 
 function App() {
   return (
     <LangProvider>
-      <div className="min-h-screen bg-white">
-        <Navbar />
-        <main>
-          <Hero />
-          <BeforeAfter />
-          <Services />
-          <Modules />
-          <FarmerApp />
-          <ControllerDashboard />
-          <FleetHealth />
-          <Advisory />
-          <Analytics />
-        </main>
-        <Footer />
-      </div>
+      <BrowserRouter>
+        <Routes>
+          <Route path="/" element={<LandingPage />} />
+
+          {/* Owner / Admin console */}
+          <Route path="/admin" element={<AdminLayout />}>
+            <Route index element={<AdminDashboard />} />
+            <Route path="financials" element={<Financials />} />
+            <Route path="fleet-health" element={<AdminFleetHealth />} />
+            <Route path="reports" element={<Reports />} />
+          </Route>
+
+          {/* Dispatch Manager / Staff console */}
+          <Route path="/manager" element={<ManagerLayout />}>
+            <Route index element={<DispatchBoard />} />
+            <Route path="bookings" element={<Bookings />} />
+            <Route path="farmers" element={<Farmers />} />
+            <Route path="tools" element={<SmallTools />} />
+            <Route path="job-logs" element={<JobLogs />} />
+            <Route path="outbox" element={<OutboxAlerts />} />
+          </Route>
+
+          <Route path="*" element={<LandingPage />} />
+        </Routes>
+      </BrowserRouter>
     </LangProvider>
   )
 }
