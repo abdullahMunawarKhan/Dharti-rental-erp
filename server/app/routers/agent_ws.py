@@ -1,0 +1,108 @@
+"""The voice agent's link (adapted from Unveil's bridge.py). One WebSocket per phone call.
+
+The call is saved as soon as it connects, so a dropped call is never lost. A "booking" event becomes a draft.
+"""
+import asyncio
+import hmac
+import json
+import logging
+from datetime import date, datetime, timezone
+
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect
+from sqlalchemy import select
+
+from ..config import settings
+from ..db import SessionLocal
+from ..models import Booking, Call, Farmer
+from ..security import number_key
+
+router = APIRouter()
+log = logging.getLogger("agri.agent")
+
+
+def open_call(hello: dict) -> tuple[int, str | None]:
+    with SessionLocal() as db:
+        call = db.scalar(select(Call).where(Call.room == hello["room"]))
+        if not call:
+            phone = number_key(hello.get("caller_number"))
+            farmer = db.scalar(select(Farmer).where(Farmer.phone == phone)) if phone else None
+            call = Call(room=hello["room"], phone=phone or "unknown", farmer_id=farmer.id if farmer else None,
+                        transcript=[])
+            db.add(call)
+            db.commit()
+        farmer = db.get(Farmer, call.farmer_id) if call.farmer_id else None
+        return call.id, farmer.name if farmer else None
+
+
+def add_lines(call_id: int, lines: list[dict]) -> None:
+    """Each line has its index "i", so lines repeated after a reconnect are skipped."""
+    with SessionLocal() as db:
+        call = db.get(Call, call_id, with_for_update=True)
+        have = list(call.transcript)
+        for line in lines:
+            if line.get("i", len(have)) >= len(have):
+                have.append(line)
+        call.transcript = have
+        db.commit()
+
+
+def save_draft(call_id: int, data: dict) -> None:
+    """One draft per call. Saving again replaces it, unless staff already confirmed it."""
+    with SessionLocal() as db:
+        call = db.get(Call, call_id, with_for_update=True)
+        booking = db.scalar(select(Booking).where(Booking.call_id == call_id))
+        if booking and booking.status != "draft":
+            return
+        if not call.farmer_id and data.get("name") and number_key(call.phone):
+            farmer = db.scalar(select(Farmer).where(Farmer.phone == call.phone))
+            if not farmer:  # first booking: register them, so they never have to repeat it
+                farmer = Farmer(name=str(data["name"])[:80], phone=call.phone)
+                db.add(farmer)
+                db.flush()
+            call.farmer_id = farmer.id
+        booking = booking or Booking(call_id=call_id, source="voice", farmer_id=call.farmer_id)
+        booking.farmer_id = call.farmer_id
+        booking.service = str(data.get("service") or "unknown")[:40]
+        booking.details = data
+        try:
+            booking.preferred_date = date.fromisoformat(str(data.get("preferred_date")))
+        except ValueError:
+            booking.preferred_date = None
+        db.add(booking)
+        db.commit()
+
+
+def end_call(call_id: int) -> None:
+    with SessionLocal() as db:
+        db.get(Call, call_id).ended_at = datetime.now(timezone.utc)
+        db.commit()
+
+
+@router.websocket("/agent/ws")
+async def agent_link(ws: WebSocket):
+    auth = ws.headers.get("authorization", "")
+    if not hmac.compare_digest(auth.encode(), f"Bearer {settings.agent_link_secret}".encode()):
+        await ws.close(code=1008)
+        return
+    await ws.accept()
+    try:
+        hello = json.loads(await ws.receive_text())
+        if hello.get("type") != "hello" or not hello.get("room"):
+            await ws.close(code=1003)
+            return
+        call_id, farmer_name = await asyncio.to_thread(open_call, hello)
+        await ws.send_json({"type": "farmer", "name": farmer_name})
+        await asyncio.to_thread(add_lines, call_id, hello.get("transcript") or [])
+        while True:
+            event = json.loads(await ws.receive_text())
+            kind = event.pop("type", "")
+            if kind == "transcript":
+                await asyncio.to_thread(add_lines, call_id, [event])
+            elif kind == "booking":
+                await asyncio.to_thread(save_draft, call_id, event.get("booking") or {})
+            elif kind == "ended":
+                await asyncio.to_thread(end_call, call_id)
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        log.exception("agent link failed")
