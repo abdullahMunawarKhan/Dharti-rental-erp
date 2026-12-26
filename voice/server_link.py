@@ -92,8 +92,9 @@ class ServerLink:
             finally:
                 self.q.task_done()
 
-    async def close(self, wait: float = 6.0):
-        """Send "ended" after everything queued, waiting up to `wait` s (reconnecting if needed)."""
+    async def close(self, reason: str | None = None, wait: float = 6.0):
+        """Send "ended" after everything queued, waiting up to `wait` s (reconnecting if needed).
+        Used as a LiveKit shutdown callback, which passes the shutdown reason as the first argument."""
         if not self.tasks:
             return
         self.send("ended")

@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Farmer, Profile, Village
-from ..security import ANY_USER, number_key, require
+from ..security import ANY_USER, number_key, require, same_phone
 from .. import supabase_admin
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -56,7 +56,7 @@ def farmer_signup(body: FarmerSignup, db: Session = Depends(get_db)):
         raise HTTPException(422, "Phone needs 10 digits")
     if db.scalar(select(Profile).where(Profile.phone == phone)):
         raise HTTPException(409, "This phone already has an account")
-    farmer = db.scalar(select(Farmer).where(Farmer.phone == phone))
+    farmer = db.scalar(select(Farmer).where(same_phone(Farmer.phone, phone)).limit(1))
     if farmer and farmer.profile_id:
         raise HTTPException(409, "This farmer already has an account")
     if not farmer and not body.name:

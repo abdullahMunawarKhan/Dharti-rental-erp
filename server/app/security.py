@@ -9,6 +9,7 @@ import uuid
 import jwt
 from fastapi import Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from .config import settings
@@ -23,6 +24,12 @@ def number_key(number: str | None) -> str:
     """Last 10 digits of a phone number, or "" (same rule as Unveil)."""
     digits = re.sub(r"\D", "", number or "")
     return digits[-10:] if len(digits) >= 10 else ""
+
+
+def same_phone(column, key: str):
+    """SQL condition: the stored number's last 10 digits equal `key`, so '9561857265' and
+    '+919561857265' both match (rows created by phone-OTP sign-up store the +91 form)."""
+    return func.right(func.regexp_replace(column, r"\D", "", "g"), 10) == key
 
 
 def login_email(phone: str) -> str:

@@ -15,11 +15,21 @@ from sqlalchemy import func, select
 from ..config import settings
 from ..db import SessionLocal
 from ..models import Booking, Call, Farmer, Village
-from ..security import number_key
+from ..security import number_key, same_phone
 from .bookings import SERVICES
 
 router = APIRouter()
 log = logging.getLogger("agri.agent")
+
+
+def caller_name(hello: dict) -> str | None:
+    """One quick query, answered before the call is saved, so the agent can greet a known farmer by name
+    without waiting for the slower insert (the database is far away)."""
+    phone = number_key(hello.get("caller_number"))
+    if not phone:
+        return None
+    with SessionLocal() as db:
+        return db.scalar(select(Farmer.name).where(same_phone(Farmer.phone, phone)).limit(1))
 
 
 def open_call(hello: dict) -> tuple[int, str | None]:
@@ -27,7 +37,7 @@ def open_call(hello: dict) -> tuple[int, str | None]:
         call = db.scalar(select(Call).where(Call.room == hello["room"]))
         if not call:
             phone = number_key(hello.get("caller_number"))
-            farmer = db.scalar(select(Farmer).where(Farmer.phone == phone)) if phone else None
+            farmer = db.scalar(select(Farmer).where(same_phone(Farmer.phone, phone)).limit(1)) if phone else None
             call = Call(room=hello["room"], phone=phone or "unknown", farmer_id=farmer.id if farmer else None,
                         direction=hello.get("direction") or "in", transcript=[])
             db.add(call)
@@ -66,7 +76,7 @@ def save_draft(call_id: int, data: dict) -> None:
             return
         village = find_village(db, data.get("village"))
         if not call.farmer_id and data.get("name") and number_key(call.phone):
-            farmer = db.scalar(select(Farmer).where(Farmer.phone == call.phone))
+            farmer = db.scalar(select(Farmer).where(same_phone(Farmer.phone, call.phone)).limit(1))
             if not farmer:  # first booking: register them, so they never have to repeat it
                 farmer = Farmer(name=str(data["name"]).strip()[:80], phone=call.phone,
                                 village_id=village.id if village else None)
@@ -110,8 +120,8 @@ async def agent_link(ws: WebSocket):
         if hello.get("type") != "hello" or not hello.get("room"):
             await ws.close(code=1003)
             return
-        call_id, farmer_name = await asyncio.to_thread(open_call, hello)
-        await ws.send_json({"type": "farmer", "name": farmer_name})
+        await ws.send_json({"type": "farmer", "name": await asyncio.to_thread(caller_name, hello)})
+        call_id, _ = await asyncio.to_thread(open_call, hello)
         await asyncio.to_thread(add_lines, call_id, hello.get("transcript") or [])
         while True:
             event = json.loads(await ws.receive_text())
