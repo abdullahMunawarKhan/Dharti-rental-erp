@@ -12,6 +12,7 @@ import {
 } from 'lucide-react'
 import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
+import { useLang } from '../../lib/i18n'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
   Bar,
@@ -28,6 +29,7 @@ import {
 const MODE_ICONS = { UPI: Smartphone, Cash: Banknote, Khata: Landmark }
 
 export default function Financials() {
+  const { t } = useLang()
   const { data, loading, error } = useApi('/admin/financials')
 
   if (loading) return <PageLoader />
@@ -35,9 +37,9 @@ export default function Financials() {
     return (
       <PageHeader
         icon={ReceiptIndianRupee}
-        eyebrow="Owner Console"
-        title="Financials"
-        subtitle="Could not reach the Dharti backend."
+        eyebrow={t('console.owner')}
+        title={t('fin.title')}
+        subtitle={t('fin.error')}
       />
     )
   }
@@ -49,30 +51,30 @@ export default function Financials() {
     <div className="space-y-6">
       <PageHeader
         icon={ReceiptIndianRupee}
-        eyebrow="Owner Console"
-        title="Financials"
-        subtitle="Invoices, cash & UPI collection, GST-exempt bills and operator payroll."
+        eyebrow={t('console.owner')}
+        title={t('fin.title')}
+        subtitle={t('fin.subtitle')}
         actions={
           <>
             <Button variant="ghost">
-              <Download className="h-4 w-4" /> Export
+              <Download className="h-4 w-4" /> {t('fin.export')}
             </Button>
             <Button variant="primary">
-              <ShieldCheck className="h-4 w-4" /> GST-exempt
+              <ShieldCheck className="h-4 w-4" /> {t('fin.gstExempt')}
             </Button>
           </>
         }
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Invoiced" value={paiseToRupees(summary.invoiced)} tone="brand" icon={CircleDollarSign} />
-        <Kpi label="Collected" value={paiseToRupees(summary.collected)} tone="available" icon={HandCoins} />
-        <Kpi label="Outstanding" value={paiseToRupees(summary.outstanding)} tone="pending" icon={Wallet} />
-        <Kpi label="Operator Payroll" value={paiseToRupees(summary.payroll)} tone="neutral" icon={Users} />
+        <Kpi label={t('fin.kpi.invoiced')} value={paiseToRupees(summary.invoiced)} tone="brand" icon={CircleDollarSign} />
+        <Kpi label={t('fin.kpi.collected')} value={paiseToRupees(summary.collected)} tone="available" icon={HandCoins} />
+        <Kpi label={t('fin.kpi.outstanding')} value={paiseToRupees(summary.outstanding)} tone="pending" icon={Wallet} />
+        <Kpi label={t('fin.kpi.payroll')} value={paiseToRupees(summary.payroll)} tone="neutral" icon={Users} />
       </div>
 
       {/* Payment modes */}
-      <Panel title="Cash / UPI / Khata Split" subtitle="Collection by payment mode this month">
+      <Panel title={t('fin.modes.title')} subtitle={t('fin.modes.sub')}>
         <div className="grid gap-4 sm:grid-cols-3">
           {modes.map((m) => {
             const Icon = MODE_ICONS[m.mode] ?? Wallet
@@ -82,7 +84,7 @@ export default function Financials() {
                   <span className="flex items-center gap-2 text-sm font-semibold text-slate-700">
                     <Icon className="h-4 w-4 text-brand-500" /> {m.mode}
                   </span>
-                  <span className="text-xs text-slate-400">{m.count} bills</span>
+                  <span className="text-xs text-slate-400">{t('fin.bills', { count: m.count })}</span>
                 </div>
                 <p className="mt-2 font-mono text-lg font-bold text-slate-900">
                   {paiseToRupees(m.amount)}
@@ -98,23 +100,23 @@ export default function Financials() {
 
       {/* Invoices */}
       <Panel
-        title="Invoices"
-        subtitle="All bills are GST-exempt (farm machinery hire)"
-        action={<StatusPill status="available" label="GST-exempt" />}
+        title={t('fin.invoices.title')}
+        subtitle={t('fin.invoices.sub')}
+        action={<StatusPill status="available" label={t('fin.gstExempt')} />}
         bodyClass="!px-0 !py-0"
       >
         <TableShell
           head={
             <>
-              <Th>Invoice</Th>
-              <Th>Farmer</Th>
-              <Th>Village</Th>
-              <Th>Service</Th>
-              <Th>Basis</Th>
-              <Th>Mode</Th>
-              <Th className="text-right">Amount</Th>
-              <Th>Status</Th>
-              <Th>Date</Th>
+              <Th>{t('col.invoice')}</Th>
+              <Th>{t('col.farmer')}</Th>
+              <Th>{t('col.village')}</Th>
+              <Th>{t('col.service')}</Th>
+              <Th>{t('col.basis')}</Th>
+              <Th>{t('col.mode')}</Th>
+              <Th className="text-right">{t('col.amount')}</Th>
+              <Th>{t('col.status')}</Th>
+              <Th>{t('col.date')}</Th>
             </>
           }
         >
@@ -144,20 +146,20 @@ export default function Financials() {
 
       {/* Payroll */}
       <Panel
-        title="Operator Payroll"
-        subtitle="Managed for the fixed operator team"
+        title={t('fin.payroll.title')}
+        subtitle={t('fin.payroll.sub')}
         bodyClass="!px-0 !py-0"
       >
         <TableShell
           head={
             <>
-              <Th>Operator</Th>
-              <Th>Shift</Th>
-              <Th className="text-right">Jobs</Th>
-              <Th className="text-right">Rate / job</Th>
-              <Th className="text-right">Overtime</Th>
-              <Th className="text-right">Net Pay</Th>
-              <Th>Status</Th>
+              <Th>{t('col.operator')}</Th>
+              <Th>{t('col.shift')}</Th>
+              <Th className="text-right">{t('col.jobs')}</Th>
+              <Th className="text-right">{t('col.ratePerJob')}</Th>
+              <Th className="text-right">{t('col.overtime')}</Th>
+              <Th className="text-right">{t('col.netPay')}</Th>
+              <Th>{t('col.status')}</Th>
             </>
           }
         >

@@ -203,15 +203,24 @@ function resolveMock(path) {
   return mockDb[clean]
 }
 
-/** Core request helper with transparent mock fallback. */
+/** Core request helper with transparent mock fallback for non-admin routes. */
 export async function request(path, { method = 'GET', body, headers, signal } = {}) {
   const url = `${API_BASE_URL}${path}`
+  const isAdminRoute = path === '/admin' || path.startsWith('/admin/') || path.startsWith('/admin?')
+  const allowMock = !isAdminRoute || import.meta.env?.VITE_USE_ADMIN_MOCK === 'true'
+  // A FormData body (file upload) must keep the browser's multipart boundary,
+  // so we leave Content-Type unset and never JSON-stringify it.
+  const isForm = typeof FormData !== 'undefined' && body instanceof FormData
   try {
     const res = await fetch(url, {
       method,
       signal,
-      headers: { 'Content-Type': 'application/json', ...(await authHeader()), ...headers },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      headers: {
+        ...(isForm ? {} : { 'Content-Type': 'application/json' }),
+        ...(await authHeader()),
+        ...headers,
+      },
+      body: body === undefined ? undefined : isForm ? body : JSON.stringify(body),
     })
     if (!res.ok) {
       const detail = await res.json().catch(() => null)
@@ -223,11 +232,11 @@ export async function request(path, { method = 'GET', body, headers, signal } = 
     return await res.json()
   } catch (error) {
     const mock = resolveMock(path)
-    if (mock !== undefined && method === 'GET') {
+    if (allowMock && mock !== undefined && method === 'GET') {
       await delay(120)
       return mock
     }
-    if (mock !== undefined && method !== 'GET') {
+    if (allowMock && mock !== undefined && method !== 'GET') {
       await delay(120)
       return { ok: true, path, method, body }
     }
