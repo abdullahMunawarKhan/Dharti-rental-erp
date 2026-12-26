@@ -90,6 +90,32 @@ class NetProfitOut(BaseModel):
     today: int
     month: int
     margin: int
+    operatorPayables: int    # outstanding (due) amount owed to operators, all-time
+    operatorCostMonth: int   # operator wage cost accrued this month (already in `month`)
+
+
+class ServiceRevenueOut(BaseModel):
+    service: str
+    unit: str        # hours | acres | days
+    quantity: float  # billed quantity this month (bookings.billing_quantity)
+    revenue: int     # invoiced amount this month
+
+
+class OperatorPayableRowOut(BaseModel):
+    id: str
+    operator: str
+    service: str
+    basis: str       # e.g. "4 hrs" (hourly) or "2 days" (per-acre, 12 hrs = 1 day)
+    amount: int
+    status: str      # due | paid
+    date: str
+
+
+class OperatorPayablesOut(BaseModel):
+    due: int
+    paid: int
+    count: int
+    rows: list[OperatorPayableRowOut]
 
 
 class MachineProfitOut(BaseModel):
@@ -142,6 +168,8 @@ class AdminDashboardOut(BaseModel):
     khataDues: list[KhataDueOut]
     emis: list[EmiOut]
     subsidy: SubsidyOut
+    operatorPayables: OperatorPayablesOut
+    revenueByService: list[ServiceRevenueOut]
 
 
 @router.get("/dashboard", response_model=AdminDashboardOut)
@@ -217,8 +245,32 @@ def admin_dashboard(
     rev_week = _sum_invoices(start_week)
     rev_month = _sum_invoices(start_month)
 
-    cost_today = _sum_diesel(start_today) + _sum_repairs(start_today) + _sum_spares(start_today)
-    cost_month = _sum_diesel(start_month) + _sum_repairs(start_month) + _sum_spares(start_month)
+    # Operator wage cost (from operator_billing): accrued when a trip is billed.
+    operator_cost_month = _int(
+        db.scalar(
+            text(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing "
+                "WHERE created_at >= :since"
+            ),
+            {"since": start_month},
+        )
+    )
+    operator_cost_today = _int(
+        db.scalar(
+            text(
+                "SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing "
+                "WHERE created_at >= :since"
+            ),
+            {"since": start_today},
+        )
+    )
+
+    cost_today = (
+        _sum_diesel(start_today) + _sum_repairs(start_today) + _sum_spares(start_today) + operator_cost_today
+    )
+    cost_month = (
+        _sum_diesel(start_month) + _sum_repairs(start_month) + _sum_spares(start_month) + operator_cost_month
+    )
     net_today = rev_today - cost_today
     net_month = rev_month - cost_month
     margin = round((net_month / rev_month) * 100) if rev_month > 0 else 0
@@ -369,6 +421,74 @@ def admin_dashboard(
             ],
         )
 
+    # --- Operator payables (from operator_billing) ------------------------
+    operator_due = _int(
+        db.scalar(
+            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'due'")
+        )
+    )
+    operator_paid = _int(
+        db.scalar(
+            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'paid'")
+        )
+    )
+    operator_count = _int(db.scalar(text("SELECT COUNT(*) FROM public.operator_billing")))
+
+    ob_rows = db.execute(
+        text(
+            "SELECT ob.id, COALESCE(o.name, 'Operator') AS operator, ob.service, ob.unit, ob.quantity, "
+            "ob.amount_paise, ob.status, ob.work_date "
+            "FROM public.operator_billing ob "
+            "LEFT JOIN public.operators o ON o.id = ob.operator_id "
+            "ORDER BY (ob.status = 'due') DESC, ob.work_date DESC, ob.id DESC LIMIT 20"
+        )
+    ).mappings().all()
+    operator_rows = []
+    for r in ob_rows:
+        qty = float(r["quantity"] or 0)
+        unit = r["unit"] or "hours"
+        basis = f"{qty:g} days" if unit == "days" else f"{qty:g} hrs"
+        operator_rows.append(
+            OperatorPayableRowOut(
+                id=f"OB-{int(r['id']):03d}",
+                operator=r["operator"],
+                service=SERVICE_LABELS.get(r["service"], (r["service"] or "Service").replace("_", " ").title()),
+                basis=basis,
+                amount=_int(r["amount_paise"]),
+                status=r["status"] or "due",
+                date=r["work_date"].isoformat() if r["work_date"] else "",
+            )
+        )
+    operator_payables = OperatorPayablesOut(
+        due=operator_due, paid=operator_paid, count=operator_count, rows=operator_rows
+    )
+
+    # --- Revenue by service (bookings.billing_quantity) -------------------
+    svc_rows = db.execute(
+        text(
+            "SELECT COALESCE(b.service, CASE WHEN i.tool_rental_id IS NOT NULL THEN 'small_tool' END) AS service, "
+            "COALESCE(SUM(b.billing_quantity), 0) AS quantity, "
+            "COALESCE(SUM(i.amount_paise), 0) AS revenue "
+            "FROM public.invoices i "
+            "LEFT JOIN public.bookings b ON b.id = i.booking_id "
+            "WHERE i.created_at >= :since "
+            "GROUP BY 1 ORDER BY revenue DESC"
+        ),
+        {"since": start_month},
+    ).mappings().all()
+    revenue_by_service = []
+    for r in svc_rows:
+        svc = r["service"] or "service"
+        unit = "hours" if svc == "rotavator" else ("days" if svc == "small_tool" else "acres")
+        revenue_by_service.append(
+            ServiceRevenueOut(
+                service=SERVICE_LABELS.get(svc, svc.replace("_", " ").title()),
+                unit=unit,
+                quantity=round(float(r["quantity"] or 0), 2),
+                revenue=_int(r["revenue"]),
+            )
+        )
+
     return AdminDashboardOut(
         owner=OwnerOut(
             name=user.name,
@@ -385,11 +505,19 @@ def admin_dashboard(
             recovered=recovered_calls,
         ),
         revenue=RevenueOut(today=rev_today, week=rev_week, month=rev_month),
-        netProfit=NetProfitOut(today=net_today, month=net_month, margin=margin),
+        netProfit=NetProfitOut(
+            today=net_today,
+            month=net_month,
+            margin=margin,
+            operatorPayables=operator_due,
+            operatorCostMonth=operator_cost_month,
+        ),
         netProfitPerMachine=net_profit_per_machine,
         khataDues=khata_dues,
         emis=emis,
         subsidy=subsidy,
+        operatorPayables=operator_payables,
+        revenueByService=revenue_by_service,
     )
 
 
@@ -833,4 +961,197 @@ def admin_fleet_health(
         spares=spares,
         dieselAnomalies=diesel_anomalies,
         reassign=reassign,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Phase 4: GET /admin/reports
+# ---------------------------------------------------------------------------
+
+SEASON_MONSOON = "Monsoon (Soybean)"
+SEASON_WINTER = "Winter (Wheat)"
+
+
+class ReportDailyOut(BaseModel):
+    revenue: int
+    jobs: int
+    diesel: int
+    breakdowns: int
+    uptime: int
+    utilisation: int
+
+
+class ReportDayOut(BaseModel):
+    day: str
+    revenue: int
+
+
+class ReportSeasonOut(BaseModel):
+    season: str
+    share: int
+    revenue: int
+
+
+class ReportVillageOut(BaseModel):
+    village: str
+    share: int
+
+
+class AdminReportsOut(BaseModel):
+    generatedAt: str
+    daily: ReportDailyOut
+    weekly: list[ReportDayOut]
+    seasonal: list[ReportSeasonOut]
+    villageShare: list[ReportVillageOut]
+    highlights: list[str]
+
+
+@router.get("/reports", response_model=AdminReportsOut)
+def admin_reports(
+    user: Profile = Depends(require("owner", "staff")),
+    db: Session = Depends(get_db),
+):
+    now_ist = datetime.now(IST)
+    today, start_today, start_week, start_month = _ist_bounds(now_ist)
+    price = _diesel_price(db)
+
+    # --- Daily KPIs (IST today) -------------------------------------------
+    rev_today = _int(
+        db.scalar(
+            select(func.coalesce(func.sum(Invoice.amount_paise), 0)).where(Invoice.created_at >= start_today)
+        )
+    )
+    jobs_today = _int(
+        db.scalar(select(func.count()).select_from(JobLog).where(JobLog.started_at >= start_today))
+    )
+    litres_today = db.scalar(
+        select(func.coalesce(func.sum(DieselLog.litres), 0)).where(DieselLog.logged_at >= start_today)
+    ) or Decimal(0)
+    diesel_today = _int(Decimal(litres_today) * price)
+    breakdowns_today = _int(
+        db.scalar(select(func.count()).select_from(Breakdown).where(Breakdown.reported_at >= start_today))
+    )
+
+    total_machines = _int(db.scalar(select(func.count()).select_from(Machine)))
+    under_repair = _int(
+        db.scalar(select(func.count()).select_from(Machine).where(Machine.status == "under_repair"))
+    )
+    uptime = round((total_machines - under_repair) / total_machines * 100) if total_machines else 0
+    used_today = _int(
+        db.scalar(
+            text(
+                "SELECT COUNT(DISTINCT b.machine_id) FROM public.job_logs j "
+                "JOIN public.bookings b ON b.id = j.booking_id "
+                "WHERE j.started_at >= :since AND b.machine_id IS NOT NULL"
+            ),
+            {"since": start_today},
+        )
+    )
+    utilisation = round(used_today / total_machines * 100) if total_machines else 0
+
+    # --- Weekly revenue (last 7 days incl. today) -------------------------
+    week_rows = {
+        row["d"]: _int(row["revenue"])
+        for row in db.execute(
+            text(
+                "SELECT (created_at AT TIME ZONE 'Asia/Kolkata')::date AS d, "
+                "COALESCE(SUM(amount_paise), 0) AS revenue "
+                "FROM public.invoices WHERE created_at >= :since GROUP BY 1"
+            ),
+            {"since": start_week},
+        ).mappings().all()
+    }
+    weekly = []
+    for offset in range(7):
+        day = (start_week + timedelta(days=offset)).date()
+        weekly.append(ReportDayOut(day=day.strftime("%a"), revenue=week_rows.get(day, 0)))
+
+    # --- Seasonal split (Monsoon Jun–Oct vs Winter) -----------------------
+    season_totals = {
+        row["season"]: _int(row["revenue"])
+        for row in db.execute(
+            text(
+                "SELECT CASE WHEN EXTRACT(MONTH FROM created_at AT TIME ZONE 'Asia/Kolkata') BETWEEN 6 AND 10 "
+                "THEN :monsoon ELSE :winter END AS season, "
+                "COALESCE(SUM(amount_paise), 0) AS revenue "
+                "FROM public.invoices GROUP BY 1"
+            ),
+            {"monsoon": SEASON_MONSOON, "winter": SEASON_WINTER},
+        ).mappings().all()
+    }
+    season_grand = sum(season_totals.values())
+    seasonal = [
+        ReportSeasonOut(
+            season=name,
+            share=round(season_totals.get(name, 0) / season_grand * 100) if season_grand else 0,
+            revenue=season_totals.get(name, 0),
+        )
+        for name in (SEASON_MONSOON, SEASON_WINTER)
+    ]
+
+    # --- Village share ----------------------------------------------------
+    village_rows = db.execute(
+        text(
+            "SELECT COALESCE(vl.name, '—') AS village, COALESCE(SUM(i.amount_paise), 0) AS revenue "
+            "FROM public.invoices i "
+            "JOIN public.farmers f ON f.id = i.farmer_id "
+            "LEFT JOIN public.bookings b ON b.id = i.booking_id "
+            "LEFT JOIN public.villages vl ON vl.id = COALESCE(b.village_id, f.village_id) "
+            "GROUP BY 1 ORDER BY revenue DESC LIMIT 6"
+        )
+    ).mappings().all()
+    village_grand = _int(
+        db.scalar(select(func.coalesce(func.sum(Invoice.amount_paise), 0)))
+    ) or 1
+    village_share = [
+        ReportVillageOut(village=r["village"], share=round(_int(r["revenue"]) / village_grand * 100))
+        for r in village_rows
+    ]
+
+    # --- Highlights (live talking points) ---------------------------------
+    top_machine = db.execute(
+        text(
+            "SELECT m.name AS name, COALESCE(SUM(i.amount_paise), 0) AS revenue "
+            "FROM public.invoices i "
+            "JOIN public.bookings b ON b.id = i.booking_id "
+            "JOIN public.machines m ON m.id = b.machine_id "
+            "WHERE i.created_at >= :since GROUP BY m.id, m.name ORDER BY revenue DESC LIMIT 1"
+        ),
+        {"since": start_month},
+    ).mappings().first()
+    operator_due = _int(
+        db.scalar(
+            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'due'")
+        )
+    )
+    khata_due = _int(db.scalar(text(f"SELECT COALESCE(SUM(due_paise), 0) FROM {BALANCES}")))
+
+    highlights = []
+    if top_machine and _int(top_machine["revenue"]) > 0:
+        highlights.append(
+            f"{top_machine['name']} leads revenue this month at Rs {_int(top_machine['revenue']) // 100:,}."
+        )
+    if village_rows and _int(village_rows[0]["revenue"]) > 0:
+        highlights.append(f"{village_rows[0]['village']} is the top village by billed revenue.")
+    if operator_due > 0:
+        highlights.append(f"Operator payables outstanding: Rs {operator_due // 100:,} (Rs 150/hr basis).")
+    if khata_due > 0:
+        highlights.append(f"Khata dues to collect: Rs {khata_due // 100:,}.")
+    if not highlights:
+        highlights.append("No billing activity yet this period.")
+
+    return AdminReportsOut(
+        generatedAt=now_ist.isoformat(),
+        daily=ReportDailyOut(
+            revenue=rev_today,
+            jobs=jobs_today,
+            diesel=diesel_today,
+            breakdowns=breakdowns_today,
+            uptime=uptime,
+            utilisation=utilisation,
+        ),
+        weekly=weekly,
+        seasonal=seasonal,
+        villageShare=village_share,
+        highlights=highlights,
     )
