@@ -6,13 +6,15 @@ import {
   HandCoins,
   LayoutDashboard,
   PhoneMissed,
+  RefreshCw,
   Tractor,
   TrendingUp,
   Wallet,
   Wrench,
 } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { useApi } from '../../lib/api'
+import { LIVE_TABLES, useLiveApi } from '../../lib/realtime'
+import RequestIntake from '../components/RequestIntake'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
   Bar,
@@ -27,7 +29,10 @@ import {
 } from '../../components/layouts/dashboard-ui'
 
 export default function AdminDashboard() {
-  const { data, loading, error } = useApi('/admin/dashboard')
+  const { data, loading, error, reload, live } = useLiveApi('/admin/dashboard', {
+    tables: LIVE_TABLES,
+    pollMs: 30000,
+  })
 
   if (loading) return <PageSkeleton />
   if (error || !data) {
@@ -54,6 +59,10 @@ export default function AdminDashboard() {
         subtitle={`${owner.role} · ${owner.villages} villages · ${owner.farmers.toLocaleString('en-IN')} farmers served across the Indore cluster.`}
         actions={
           <>
+            <StatusPill status={live ? 'available' : 'info'} label={live ? 'Live' : 'Polling'} live={live} />
+            <Button variant="ghost" onClick={reload} aria-label="Refresh dashboard">
+              <RefreshCw className="h-4 w-4" /> Refresh
+            </Button>
             <Button as={Link} to="/admin/financials" variant="ghost">
               <CircleDollarSign className="h-4 w-4" /> Financials
             </Button>
@@ -73,6 +82,9 @@ export default function AdminDashboard() {
         <Kpi label="Missed Calls" value={todayCounts.missedCalls} tone="pending" icon={PhoneMissed} />
         <Kpi label="Recovered" value={todayCounts.recovered} tone="available" icon={HandCoins} />
       </div>
+
+      {/* Live request intake — manual, upload and scan all sync here instantly */}
+      <RequestIntake onCreated={reload} />
 
       {/* Revenue + net profit */}
       <div className="grid gap-4 lg:grid-cols-3">
