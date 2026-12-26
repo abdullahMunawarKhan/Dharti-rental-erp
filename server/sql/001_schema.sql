@@ -410,6 +410,8 @@ GROUP BY i.id;
 -- read AND change every table. Here: SELECT policies only; writes go through FastAPI.
 
 -- Helpers. SECURITY DEFINER so they can read profiles/farmers without recursing into RLS.
+-- NOTE: 002_hardening.sql moves these into schema "private" and recreates the policies.
+-- Use private.is_staff() / private.my_farmer_id() in new policies.
 CREATE OR REPLACE FUNCTION app_role() RETURNS TEXT
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
     SELECT role FROM profiles WHERE id = auth.uid()
