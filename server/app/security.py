@@ -1,8 +1,10 @@
-import hashlib
-import hmac
-import os
+"""Login checks. Users log in with Supabase Auth; every API call carries the Supabase access token.
+
+The token is verified with the project's public signing keys (JWKS), then the user's role is read from
+`profiles`. Routes use require("owner", "staff") and get the logged-in Profile back.
+"""
 import re
-from datetime import datetime, timedelta, timezone
+import uuid
 
 import jwt
 from fastapi import Depends, HTTPException
@@ -11,9 +13,10 @@ from sqlalchemy.orm import Session
 
 from .config import settings
 from .db import get_db
-from .models import User
+from .models import Profile
 
 bearer = HTTPBearer()
+_jwks = jwt.PyJWKClient(f"{settings.supabase_url}/auth/v1/.well-known/jwks.json", cache_jwk_set=True, lifespan=3600)
 
 
 def number_key(number: str | None) -> str:
@@ -22,31 +25,29 @@ def number_key(number: str | None) -> str:
     return digits[-10:] if len(digits) >= 10 else ""
 
 
-def hash_password(password: str, salt: bytes | None = None) -> str:
-    salt = salt or os.urandom(16)
-    digest = hashlib.scrypt(password.encode(), salt=salt, n=2**14, r=8, p=1)
-    return f"{salt.hex()}${digest.hex()}"
+def login_email(phone: str) -> str:
+    return f"{phone}@{settings.login_domain}"
 
 
-def check_password(password: str, stored: str) -> bool:
-    salt = bytes.fromhex(stored.split("$")[0])
-    return hmac.compare_digest(hash_password(password, salt), stored)
-
-
-def make_token(user: User) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(hours=48)
-    return jwt.encode({"sub": str(user.id), "exp": exp}, settings.jwt_secret, algorithm="HS256")
+def user_id_from_token(token: str) -> uuid.UUID:
+    key = _jwks.get_signing_key_from_jwt(token).key
+    # leeway: small clock differences between this machine and Supabase must not reject a fresh token
+    claims = jwt.decode(token, key, algorithms=["ES256", "RS256"], audience="authenticated", leeway=60)
+    return uuid.UUID(claims["sub"])
 
 
 def require(*roles: str):
-    def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)) -> User:
+    def current_user(cred: HTTPAuthorizationCredentials = Depends(bearer), db: Session = Depends(get_db)) -> Profile:
         try:
-            uid = int(jwt.decode(cred.credentials, settings.jwt_secret, algorithms=["HS256"])["sub"])
+            uid = user_id_from_token(cred.credentials)
         except (jwt.PyJWTError, KeyError, ValueError):
             raise HTTPException(401, "Invalid or expired token")
-        user = db.get(User, uid)
+        user = db.get(Profile, uid)
         if not user or user.role not in roles:
             raise HTTPException(403, "Not allowed")
         return user
 
     return current_user
+
+
+ANY_USER = ("owner", "staff", "operator", "farmer")

@@ -1,6 +1,7 @@
 """Farmer booking agent for Dharti Agri Rentals (adapted from Unveil's agent.py).
 
-A farmer calls -> Gnani STT -> LLM -> Gnani TTS. The server says whether the number is a known farmer.
+A farmer calls -> STT (Deepgram via LiveKit Inference, or Gnani: STT_PROVIDER) -> LLM -> Gnani TTS.
+The server says whether the number is a known farmer.
 save_booking sends a draft to the server; staff confirm it there.
 
 Run from voice/:  python agent.py dev
@@ -14,12 +15,13 @@ from pathlib import Path
 
 from livekit import api as lk_api
 from livekit import rtc
-from livekit.agents import (Agent, AgentSession, JobContext, JobProcess, RunContext, TurnHandlingOptions,
-                            WorkerOptions, cli, function_tool, inference, llm, room_io)
+from livekit.agents import (Agent, AgentSession, JobContext, JobProcess, RunContext, STTContextOptions,
+                            TurnHandlingOptions, WorkerOptions, cli, function_tool, inference, llm, room_io)
 from livekit.plugins import gnani, noise_cancellation, silero
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import gnani_v3  # noqa: E402
+from keyterms import KEYTERMS, VILLAGE_LIST, english_village  # noqa: E402
 from server_link import ServerLink  # noqa: E402
 from unveil.config import Config  # noqa: E402
 
@@ -41,6 +43,10 @@ Services and rates:
 
 {caller}
 
+Villages we serve, as "English name (Hindi name)": {villages}.
+In save_booking, write the village with its English name from this list (for example Sanwer, not सांवेर).
+If the village is not in the list, write what the farmer said in Latin script; the team will check it.
+
 To take a booking you need: service, date, village, field size with its unit (acre or bigha), and crop.
 Read the details back. When the farmer says they are correct, call save_booking.
 Never promise a machine or a time. Say the team will confirm.
@@ -55,7 +61,8 @@ class BookingAgent(Agent):
         self.on_end = on_end
         caller = (f"The caller is a registered farmer named {farmer}. Greet them by name. Do not ask their name."
                   if farmer else "The caller is new. Also ask their name.")
-        super().__init__(instructions=PROMPT.format(today=datetime.now(IST).strftime("%A, %Y-%m-%d"), caller=caller))
+        super().__init__(instructions=PROMPT.format(today=datetime.now(IST).strftime("%A, %Y-%m-%d"), caller=caller,
+                                                    villages=VILLAGE_LIST))
         self.farmer = farmer
 
     @function_tool
@@ -67,7 +74,7 @@ class BookingAgent(Agent):
         Args:
             service: One of rotavator, seed_drill, harvester, straw_reaper, small_tool.
             preferred_date: YYYY-MM-DD.
-            village: Village name in Latin script.
+            village: The village's English name from the list in your instructions (e.g. Sanwer).
             field_size: Size of the field. 0 for a small tool.
             field_unit: "acre" or "bigha", exactly as the farmer said it.
             crop: soybean, wheat or other.
@@ -83,7 +90,7 @@ class BookingAgent(Agent):
         if not self.farmer and not name.strip():
             return "Ask the farmer's name first"
         self.send("booking", booking={
-            "service": service, "preferred_date": preferred_date, "village": village.strip()[:80],
+            "service": service, "preferred_date": preferred_date, "village": english_village(village)[:80],
             "field_size": field_size, "field_unit": field_unit, "crop": crop.strip()[:40],
             "name": (self.farmer or name).strip()[:80], "notes": notes.strip()[:200]})
         return "Saved. Tell the farmer the team will confirm by phone. Ask if they need anything else."
@@ -93,6 +100,19 @@ class BookingAgent(Agent):
         """End the phone call. Use only after you have said goodbye."""
         await context.wait_for_playout()
         await self.on_end()
+
+
+def build_stt(cfg: Config):
+    """Speech-to-text chosen by STT_PROVIDER. Returns (stt, keyterms for the session)."""
+    if cfg.stt_provider == "gnani":
+        gnani_v3.install(cfg.stt_model)
+        return gnani.STT(api_key=cfg.gnani_key, language=cfg.stt_language, sample_rate=cfg.sample_rate,
+                         format="transcribe"), []
+    if cfg.stt_provider == "deepgram":
+        # LiveKit Inference: same LiveKit keys and billing, no Deepgram account. 8 kHz = phone audio as is.
+        return inference.STT(model=cfg.deepgram_model, language=cfg.deepgram_language,
+                             sample_rate=cfg.sample_rate), KEYTERMS
+    raise SystemExit(f"STT_PROVIDER must be deepgram or gnani, not {cfg.stt_provider!r}")
 
 
 def prewarm(proc: JobProcess):
@@ -133,10 +153,11 @@ async def entrypoint(ctx: JobContext):
             log.warning("could not hang up: %s", e)
         ctx.shutdown("call ended")
 
-    gnani_v3.install(cfg.stt_model)
+    stt, keyterms = build_stt(cfg)
+    log.info("speech-to-text: %s", cfg.stt_provider)
     session = AgentSession(
-        stt=gnani.STT(api_key=cfg.gnani_key, language=cfg.stt_language, sample_rate=cfg.sample_rate,
-                      format="transcribe"),
+        stt=stt,
+        stt_context_options=STTContextOptions(keyterms=keyterms) if keyterms else None,
         tts=gnani.TTS(api_key=cfg.gnani_key, model=cfg.tts_model, voice=cfg.tts_voice, language="auto",
                       sample_rate=cfg.sample_rate),
         llm=inference.LLM(cfg.lk_models[0], extra_kwargs={"max_completion_tokens": 200, "temperature": 0.3}),

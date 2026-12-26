@@ -1,52 +1,153 @@
-"""End-to-end check against an EMPTY, seeded database. Run from server/: python -m tests.smoke"""
+"""End-to-end check against the SHARED Supabase database. Run from server/:  python -m tests.smoke
+
+The database is shared by the team, so the test creates its own farmers, bookings, calls and logins with
+random phone numbers and dates far in the future, and deletes everything it created at the end.
+Needs the demo staff login from sql/010_seed_demo.sql.
+"""
+import random
 import time
+import uuid
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
+from app import supabase_admin
 from app.config import settings
 from app.db import SessionLocal
 from app.main import app
-from app.models import Machine, User
+from app.models import Booking, Call, Farmer, FarmerField, Machine, Operator, Profile
 
-with TestClient(app) as api:
-    token = api.post("/auth/login", json={"phone": "9000000002", "password": "demo1234"}).json()["token"]
-    auth = {"Authorization": f"Bearer {token}"}
-    assert api.get("/bookings").status_code in (401, 403)
+rnd = random.Random()
+phones = [f"97{rnd.randrange(10**8):08d}" for _ in range(3)]  # test farmer, new caller, app sign-up
+day = f"2031-{rnd.randrange(1, 13):02d}-{rnd.randrange(1, 28):02d}"  # far future: no clash with real bookings
+created_users: list[uuid.UUID] = []
 
-    farmer = api.post("/farmers", json={"name": "Ramesh", "phone": "+91 98765 43210"}, headers=auth).json()
+
+def wait_for(check, what: str, timeout: float = 20) -> None:
+    """The server writes call events in the background; poll the database instead of sleeping a fixed time."""
+    end = time.time() + timeout
+    while time.time() < end:
+        with SessionLocal() as db:
+            if check(db):
+                return
+        time.sleep(0.5)
+    raise AssertionError(f"timed out waiting for {what}")
+
+
+def cleanup() -> None:
     with SessionLocal() as db:
-        tractor = db.scalar(select(Machine.id).where(Machine.type == "tractor"))
-        operators = db.scalars(select(User.id).where(User.role == "operator")).all()
+        farmer_ids = db.scalars(select(Farmer.id).where(Farmer.phone.in_(phones))).all()
+        db.execute(delete(Booking).where(Booking.farmer_id.in_(farmer_ids)))
+        db.execute(delete(Booking).where(Booking.call_id.in_(select(Call.id).where(Call.room.like("smoke-%")))))
+        db.execute(delete(Call).where(Call.room.like("smoke-%")))
+        db.execute(delete(FarmerField).where(FarmerField.farmer_id.in_(farmer_ids)))
+        db.execute(delete(Farmer).where(Farmer.id.in_(farmer_ids)))
+        db.execute(delete(Profile).where(Profile.phone.in_(phones)))
+        db.commit()
+    for uid in created_users:
+        supabase_admin.delete_user(uid)
 
-    def draft():
-        body = {"farmer_id": farmer["id"], "service": "rotavator"}
-        return api.post("/bookings", json=body, headers=auth).json()["id"]
 
-    def confirm(booking, operator):
-        body = {"start": "2027-06-10T06:00:00+05:30", "hours": 3, "tractor_id": tractor, "operator_id": operator}
-        return api.post(f"/bookings/{booking}/confirm", json=body, headers=auth).status_code
+try:
+    with TestClient(app) as api:
+        # Login: Supabase Auth through /auth/login; role from profiles
+        r = api.post("/auth/login", json={"phone": "9000000002", "password": "demo1234"})
+        assert r.status_code == 200, r.text
+        staff = {"Authorization": f"Bearer {r.json()['token']}"}
+        assert r.json()["role"] == "staff"
+        assert api.post("/auth/login", json={"phone": "9000000002", "password": "wrong!!"}).status_code == 401
+        assert api.get("/bookings").status_code in (401, 403)
+        assert api.get("/auth/me", headers=staff).json()["role"] == "staff"
 
-    assert confirm(draft(), operators[0]) == 200
-    assert confirm(draft(), operators[1]) == 409  # same tractor, same time
+        villages = {v["name"]: v for v in api.get("/villages", headers=staff).json()}
+        assert len(villages) >= 40
 
-    link = {"Authorization": f"Bearer {settings.agent_link_secret}"}
-    with api.websocket_connect("/agent/ws", headers=link) as ws:
-        ws.send_json({"type": "hello", "room": "sip-test", "caller_number": "09876543210", "transcript": []})
-        assert ws.receive_json() == {"type": "farmer", "name": "Ramesh"}
-        ws.send_json({"type": "transcript", "i": 0, "role": "caller", "text": "seed drill chahiye"})
-        ws.send_json({"type": "booking", "booking": {"service": "seed_drill", "preferred_date": "2027-06-12"}})
-        ws.send_json({"type": "ended"})
-        time.sleep(1)  # let the server handle the events before the socket goes away
+        # Farmer + field
+        farmer = api.post("/farmers", headers=staff, json={
+            "name": "Smoke Ramesh", "phone": "+91 " + phones[0], "village_id": villages["Sanwer"]["id"]}).json()
+        assert farmer["village_name"] == "Sanwer", farmer
+        field = api.post(f"/farmers/{farmer['id']}/fields", headers=staff,
+                         json={"label": "Test khet", "area_acres": 2.5, "crop": "wheat"}).json()
+        assert field["village_id"] == villages["Sanwer"]["id"]
 
-    with api.websocket_connect("/agent/ws", headers=link) as ws:
-        ws.send_json({"type": "hello", "room": "sip-new", "caller_number": "09123456789", "transcript": []})
-        assert ws.receive_json()["name"] is None
-        ws.send_json({"type": "booking", "booking": {"service": "harvester", "name": "Suresh"}})
-        time.sleep(1)
-        ws.close()
-    assert "Suresh" in [f["name"] for f in api.get("/farmers", headers=auth).json()]
+        # Double booking is refused; travel time is part of the slot
+        with SessionLocal() as db:
+            tractor = db.scalar(select(Machine.id).where(Machine.name == "Tractor #8"))
+            rotavators = db.scalars(select(Machine.id).where(Machine.type == "rotavator").order_by(Machine.id)).all()
+            ops = db.scalars(select(Operator.id).where(Operator.status == "active").order_by(Operator.id)).all()
 
-    voice = [b for b in api.get("/bookings", headers=auth).json() if b["source"] == "voice"]
-    assert len(voice) == 2 and voice[0]["status"] == "draft" and voice[0]["farmer_id"] == farmer["id"]
+        def draft():
+            r = api.post("/bookings", headers=staff, json={"farmer_id": farmer["id"], "service": "rotavator",
+                                                           "field_id": field["id"]})
+            assert r.status_code == 201, r.text
+            return r.json()
+
+        def confirm(booking, start, operator, rotavator):
+            return api.post(f"/bookings/{booking['id']}/confirm", headers=staff, json={
+                "start": f"{day}T{start}:00+05:30", "hours": 3, "operator_id": operator,
+                "machine_id": tractor, "implement_id": rotavator})
+
+        r = confirm(draft(), "07:00", ops[-1], rotavators[-1])
+        assert r.status_code == 200, r.text
+        first = r.json()
+        assert first["delivery_eta_mins"] == 60, first  # from the yard = other-cluster travel
+        assert first["scheduled_end"].startswith(f"{day}T04:30") or "10:00" in first["scheduled_end"]
+        r = confirm(draft(), "08:00", ops[-2], rotavators[-2])  # same tractor, overlapping
+        assert r.status_code == 409, r.text
+        r = confirm(draft(), "10:00", ops[-2], rotavators[-2])  # next job, same village: 15 min travel
+        assert r.status_code == 409, r.text  # 09:45 dispatch overlaps the first job (ends 10:00)
+        r = confirm(draft(), "10:15", ops[-2], rotavators[-2])
+        assert r.status_code == 200 and r.json()["delivery_eta_mins"] == 15, r.text
+        bad = api.post(f"/bookings/{draft()['id']}/confirm", headers=staff, json={
+            "start": f"{day}T15:00:00+05:30", "hours": 2, "operator_id": ops[-3], "machine_id": rotavators[0]})
+        assert bad.status_code == 422, bad.text  # a rotavator is not a tractor
+        sched = api.get(f"/schedule?date={day}", headers=staff).json()
+        mine = [s for s in sched if s["farmer_id"] == farmer["id"]]
+        assert len(mine) == 2 and mine[0]["machine_name"] == "Tractor #8", sched
+
+        # Voice agent: known caller is greeted by name; a booking becomes a draft; a dropped call needs a callback
+        link = {"Authorization": f"Bearer {settings.agent_link_secret}"}
+        with api.websocket_connect("/agent/ws", headers=link) as ws:
+            ws.send_json({"type": "hello", "room": "smoke-1", "caller_number": "0" + phones[0], "transcript": []})
+            assert ws.receive_json() == {"type": "farmer", "name": "Smoke Ramesh"}
+            ws.send_json({"type": "transcript", "i": 0, "role": "caller", "text": "seed drill chahiye"})
+            ws.send_json({"type": "booking", "booking": {"service": "seed_drill", "preferred_date": "2031-06-12",
+                                                         "village": "sanwer"}})
+            ws.send_json({"type": "ended"})
+            wait_for(lambda db: db.scalar(select(Call.ended_at).where(Call.room == "smoke-1")), "call 1 to end")
+        with api.websocket_connect("/agent/ws", headers=link) as ws:
+            ws.send_json({"type": "hello", "room": "smoke-2", "caller_number": "+91" + phones[1], "transcript": []})
+            assert ws.receive_json()["name"] is None
+            ws.send_json({"type": "booking", "booking": {"service": "harvester", "name": "Smoke Suresh",
+                                                         "village": "Betma"}})
+            wait_for(lambda db: db.scalar(select(Farmer.id).where(Farmer.phone == phones[1])), "caller registration")
+        with api.websocket_connect("/agent/ws", headers=link) as ws:
+            ws.send_json({"type": "hello", "room": "smoke-3", "caller_number": "+91" + phones[1], "transcript": []})
+            assert ws.receive_json()["name"] == "Smoke Suresh"  # registered by the previous call
+            ws.send_json({"type": "ended"})
+            wait_for(lambda db: db.scalar(select(Call.ended_at).where(Call.room == "smoke-3")), "call 3 to end")
+        with SessionLocal() as db:
+            calls = {c.room: c for c in db.scalars(select(Call).where(Call.room.like("smoke-%")))}
+            assert calls["smoke-1"].status == "booked" and calls["smoke-1"].transcript[0]["text"] == "seed drill chahiye"
+            assert calls["smoke-3"].status == "callback_needed"
+            suresh = db.scalar(select(Farmer).where(Farmer.phone == phones[1]))
+            assert suresh.village.name == "Betma"
+            drafts = db.scalars(select(Booking).where(Booking.call_id.in_([c.id for c in calls.values()]))).all()
+            assert sorted(b.service for b in drafts) == ["harvester", "seed_drill"]
+            assert all(b.status == "draft" and b.source == "call" and b.village_id for b in drafts)
+
+        # Farmer sign-up from the mobile app (phone + 6-digit PIN), then /auth/me
+        r = api.post("/auth/farmer-signup", json={"phone": phones[2], "pin": "246810", "name": "Smoke Kamla",
+                                                  "village_id": villages["Hatod"]["id"]})
+        assert r.status_code == 201, r.text
+        signup = r.json()
+        with SessionLocal() as db:
+            created_users.append(db.scalar(select(Profile.id).where(Profile.phone == phones[2])))
+        me = api.get("/auth/me", headers={"Authorization": f"Bearer {signup['token']}"}).json()
+        assert me["role"] == "farmer" and me["farmer_id"] == signup["farmer_id"], me
+        assert api.post("/auth/farmer-signup", json={"phone": phones[2], "pin": "135790"}).status_code == 409
+        assert api.get("/bookings", headers={"Authorization": f"Bearer {signup['token']}"}).status_code == 403
+
     print("smoke test passed")
+finally:
+    cleanup()
