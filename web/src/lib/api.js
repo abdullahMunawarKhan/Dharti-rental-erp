@@ -39,7 +39,7 @@ const mockDb = {
     owner: { name: 'Abdullah Khan', role: 'Owner / Admin', villages: 40, farmers: 1200 },
     todayCounts: { available: 8, inProgress: 7, underRepair: 2, bookings: 14, missedCalls: 6, recovered: 5 },
     revenue: { today: 4200000, week: 21800000, month: 87400000 },
-    netProfit: { today: 1180000, month: 22600000, margin: 26 },
+    netProfit: { today: 1180000, month: 22600000, margin: 26, operatorPayables: 4820000, operatorCostMonth: 3840000 },
     netProfitPerMachine: [
       { id: 'TR-01', name: 'Tractor #1', type: 'Tractor + Rotavator', hours: 96, revenue: 14200000, diesel: 3100000, repairs: 620000, spares: 240000, net: 10240000 },
       { id: 'TR-02', name: 'Tractor #2', type: 'Tractor + Rotavator', hours: 104, revenue: 16100000, diesel: 3450000, repairs: 410000, spares: 180000, net: 12060000 },
@@ -70,6 +70,22 @@ const mockDb = {
         { name: 'Credited', done: false },
       ],
     },
+    operatorPayables: {
+      due: 4820000,
+      paid: 12600000,
+      count: 4,
+      rows: [
+        { id: 'OB-004', operator: 'Ramesh Yadav', service: 'Tractor + Rotavator', basis: '6 hrs', amount: 90000, status: 'due', date: '2026-12-24' },
+        { id: 'OB-003', operator: 'Suresh Patel', service: 'Seed Drill', basis: '3 days', amount: 540000, status: 'due', date: '2026-12-23' },
+        { id: 'OB-002', operator: 'Mahesh Kumar', service: 'Combine Harvester', basis: '2 days', amount: 360000, status: 'paid', date: '2026-12-22' },
+      ],
+    },
+    revenueByService: [
+      { service: 'Tractor + Rotavator', unit: 'hours', quantity: 128, revenue: 19200000 },
+      { service: 'Seed Drill', unit: 'acres', quantity: 96, revenue: 8640000 },
+      { service: 'Combine Harvester', unit: 'acres', quantity: 54, revenue: 10800000 },
+      { service: 'Small Tools', unit: 'days', quantity: 22, revenue: 660000 },
+    ],
   },
 
   '/admin/financials': {

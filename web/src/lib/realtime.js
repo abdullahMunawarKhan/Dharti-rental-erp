@@ -29,6 +29,10 @@ export const LIVE_TABLES = [
   'tool_rentals',
 ]
 
+// Unique per-subscription channel suffix: supabase-js reuses a channel with the
+// same topic, which would re-add callbacks to an already-subscribed channel.
+let channelSeq = 0
+
 export function useLiveApi(path, { tables = [], pollMs = 0, enabled = true } = {}) {
   const { data, loading, error, reload } = useApi(path)
   const [live, setLive] = useState(false)
@@ -50,6 +54,7 @@ export function useLiveApi(path, { tables = [], pollMs = 0, enabled = true } = {
     let active = true
     let channel = null
     let timer = null
+    let subscribedUserId = null
 
     const schedule = () => {
       if (timer) return
@@ -59,12 +64,28 @@ export function useLiveApi(path, { tables = [], pollMs = 0, enabled = true } = {
       }, 250)
     }
 
+    const teardown = () => {
+      if (channel) {
+        supabase.removeChannel(channel)
+        channel = null
+      }
+    }
+
     function subscribe(session) {
-      if (!active || !session) {
+      if (!active) return
+      const userId = session?.user?.id ?? null
+      if (!userId) {
+        subscribedUserId = null
         setLive(false)
+        teardown()
         return
       }
-      channel = supabase.channel(`live:${path}`)
+      // `getSession()` and `onAuthStateChange`'s INITIAL_SESSION both fire on mount;
+      // guard so we never re-add callbacks to an already-subscribed channel.
+      if (userId === subscribedUserId && channel) return
+      subscribedUserId = userId
+      teardown()
+      channel = supabase.channel(`live:${path}:${++channelSeq}`)
       tablesKey.split(',').forEach((table) => {
         channel.on('postgres_changes', { event: '*', schema: 'public', table }, schedule)
       })
@@ -77,10 +98,6 @@ export function useLiveApi(path, { tables = [], pollMs = 0, enabled = true } = {
     const { data: sub } = supabase.auth.onAuthStateChange((_event, session) => {
       if (!active) return
       setLive(false)
-      if (channel) {
-        supabase.removeChannel(channel)
-        channel = null
-      }
       subscribe(session)
     })
 
@@ -88,7 +105,7 @@ export function useLiveApi(path, { tables = [], pollMs = 0, enabled = true } = {
       active = false
       if (timer) clearTimeout(timer)
       sub?.subscription?.unsubscribe()
-      if (channel) supabase.removeChannel(channel)
+      teardown()
     }
   }, [enabled, path, tablesKey])
 

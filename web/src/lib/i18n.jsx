@@ -161,6 +161,14 @@ const dict = {
     'dash.subsidy.sanctioned': '{percent}% sanctioned',
     'dash.subsidy.ofCost': 'of {amount} machine cost',
     'dash.subsidy.ofCostOnly': 'of machine cost',
+    'dash.opPayables': 'Due to Operators',
+    'dash.opPayables.sub': 'Payables from billed trips — Rs 150/hr; per-acre days counted at 12 hrs',
+    'dash.opPayables.empty': 'No pending operator payables.',
+    'dash.opPayables.meta': '{count} trips · due {due} · paid {paid}',
+    'dash.opCost': 'Operator payables',
+    'dash.revService': 'Revenue by Service',
+    'dash.revService.sub': 'Billed quantity & revenue this month',
+    'dash.revService.empty': 'No billed services yet.',
 
     // -------------------------------------------------------------- col (table)
     'col.machine': 'Machine',
@@ -429,6 +437,14 @@ const dict = {
     'dash.subsidy.sanctioned': '{percent}% स्वीकृत',
     'dash.subsidy.ofCost': 'मशीन लागत {amount} का',
     'dash.subsidy.ofCostOnly': 'मशीन लागत का',
+    'dash.opPayables': 'ऑपरेटरों को देय',
+    'dash.opPayables.sub': 'बिल किए गए ट्रिप से देय — ₹150/घंटा; प्रति-एकड़ दिन 12 घंटे माने गए',
+    'dash.opPayables.empty': 'कोई बकाया ऑपरेटर भुगतान नहीं।',
+    'dash.opPayables.meta': '{count} ट्रिप · देय {due} · भुगतान {paid}',
+    'dash.opCost': 'ऑपरेटर देय',
+    'dash.revService': 'सेवा अनुसार आय',
+    'dash.revService.sub': 'इस महीने बिल की गई मात्रा और आय',
+    'dash.revService.empty': 'अभी कोई बिल सेवा नहीं।',
 
     // -------------------------------------------------------------- col (table)
     'col.machine': 'मशीन',
