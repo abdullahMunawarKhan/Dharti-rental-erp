@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
+import { useLang } from '../../lib/i18n'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
   Bar,
@@ -27,6 +28,7 @@ import {
 const PRIORITY_PILL = { high: 'repair', medium: 'pending', low: 'info' }
 
 export default function FleetHealth() {
+  const { t } = useLang()
   const { data, loading, error } = useApi('/admin/fleet-health')
   const [reassigned, setReassigned] = useState(false)
 
@@ -35,9 +37,9 @@ export default function FleetHealth() {
     return (
       <PageHeader
         icon={Wrench}
-        eyebrow="Owner Console"
-        title="Fleet Health & Spares"
-        subtitle="Could not reach the Dharti backend."
+        eyebrow={t('console.owner')}
+        title={t('fh.title')}
+        subtitle={t('fh.error')}
       />
     )
   }
@@ -52,21 +54,21 @@ export default function FleetHealth() {
     <div className="space-y-6">
       <PageHeader
         icon={Wrench}
-        eyebrow="Owner Console"
-        title="Fleet Health & Spares"
-        subtitle="Breakdown queue, service scheduling, spares stock and diesel anomalies — one screen."
+        eyebrow={t('console.owner')}
+        title={t('fh.title')}
+        subtitle={t('fh.subtitle')}
         actions={
           <Button variant="primary">
-            <RefreshCw className="h-4 w-4" /> Refresh telemetry
+            <RefreshCw className="h-4 w-4" /> {t('fh.refresh')}
           </Button>
         }
       />
 
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Kpi label="Open Breakdowns" value={openBreakdowns} tone="repair" dotTone="repair" live />
-        <Kpi label="Service Overdue" value={overdueService} tone="pending" />
-        <Kpi label="Spares to Reorder" value={reorderSpares.length} tone="pending" icon={PackageCheck} />
-        <Kpi label="Diesel Alerts" value={dieselAnomalies.filter((d) => d.status === 'pending').length} tone="repair" icon={Fuel} />
+        <Kpi label={t('fh.kpi.openBreakdowns')} value={openBreakdowns} tone="repair" dotTone="repair" live />
+        <Kpi label={t('fh.kpi.serviceOverdue')} value={overdueService} tone="pending" />
+        <Kpi label={t('fh.kpi.sparesToReorder')} value={reorderSpares.length} tone="pending" icon={PackageCheck} />
+        <Kpi label={t('fh.kpi.dieselAlerts')} value={dieselAnomalies.filter((d) => d.status === 'pending').length} tone="repair" icon={Fuel} />
       </div>
 
       {/* Belt stock 0 critical alert */}
@@ -78,25 +80,24 @@ export default function FleetHealth() {
             </span>
             <div>
               <p className="text-sm font-bold text-red-800">
-                {beltAlert.part} is out of stock (0 left)
+                {t('fh.belt.title', { part: beltAlert.part })}
               </p>
               <p className="text-xs text-red-600">
-                Combine Harvester #1 is down on a snapped belt — raise a purchase order with the
-                Indore supplier.
+                {t('fh.belt.sub')}
               </p>
             </div>
           </div>
           <Button variant="danger" className="shrink-0">
-            Raise purchase order
+            {t('fh.raisePo')}
           </Button>
         </div>
       ) : null}
 
       {/* Breakdowns queue */}
       <Panel
-        title="Breakdowns Queue"
-        subtitle="Reported by operators — reassign queued farmers to a healthy machine"
-        action={<StatusPill status="breakdown" label={`${openBreakdowns} open`} live />}
+        title={t('fh.queue.title')}
+        subtitle={t('fh.queue.sub')}
+        action={<StatusPill status="breakdown" label={t('fh.open', { count: openBreakdowns })} live />}
       >
         <ul className="space-y-3">
           {breakdowns.map((b) => (
@@ -107,22 +108,22 @@ export default function FleetHealth() {
               <div className="min-w-0">
                 <div className="flex flex-wrap items-center gap-2">
                   <p className="text-sm font-bold text-slate-900">{b.machine}</p>
-                  <StatusPill status={PRIORITY_PILL[b.priority]} label={`${b.priority} priority`} />
+                  <StatusPill status={PRIORITY_PILL[b.priority]} label={t('fh.priority', { level: t(`prio.${b.priority}`) })} />
                   <StatusPill status={b.status} />
                 </div>
                 <p className="mt-1 text-sm text-slate-600">{b.issue}</p>
                 <p className="mt-0.5 text-xs text-slate-400">
                   {b.reportedBy} · {formatDate(b.at, { withTime: true })}
-                  {b.queuedFarmers > 0 ? ` · ${b.queuedFarmers} farmers queued` : ''}
+                  {b.queuedFarmers > 0 ? ` · ${t('fh.queuedFarmers', { count: b.queuedFarmers })}` : ''}
                 </p>
               </div>
               {b.status !== 'resolved' ? (
                 <Button variant="soft" className="shrink-0">
-                  <ArrowLeftRight className="h-4 w-4" /> Reassign
+                  <ArrowLeftRight className="h-4 w-4" /> {t('fh.reassign')}
                 </Button>
               ) : (
                 <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" /> Resolved
+                  <CheckCircle2 className="h-4 w-4" /> {t('fh.resolved')}
                 </span>
               )}
             </li>
@@ -137,11 +138,10 @@ export default function FleetHealth() {
             </span>
             <div>
               <p className="text-sm font-bold text-slate-900">
-                Reassign {reassign.from} → {reassign.to}
+                {t('fh.bulk.title', { from: reassign.from, to: reassign.to })}
               </p>
               <p className="text-xs text-slate-600">
-                {reassign.queuedFarmers} queued farmers will be moved and notified in Hindi via the
-                outbox.
+                {t('fh.bulk.sub', { count: reassign.queuedFarmers })}
               </p>
             </div>
           </div>
@@ -153,36 +153,36 @@ export default function FleetHealth() {
           >
             {reassigned ? (
               <>
-                <CheckCircle2 className="h-4 w-4" /> Reassigned
+                <CheckCircle2 className="h-4 w-4" /> {t('fh.reassigned')}
               </>
             ) : (
               <>
-                <ArrowLeftRight className="h-4 w-4" /> Reassign farmers
+                <ArrowLeftRight className="h-4 w-4" /> {t('fh.bulk.btn')}
               </>
             )}
           </Button>
         </div>
         {reassigned ? (
           <p className="mt-2 text-xs font-semibold text-emerald-700">
-            Done — {reassign.queuedFarmers} farmers notified via WhatsApp/SMS outbox. Reload-ready.
+            {t('fh.bulk.done', { count: reassign.queuedFarmers })}
           </p>
         ) : null}
       </Panel>
 
       {/* Service due */}
       <Panel
-        title="Service Due"
-        subtitle="Hour-meter based preventive maintenance"
+        title={t('fh.serviceDue.title')}
+        subtitle={t('fh.serviceDue.sub')}
         bodyClass="!px-0 !py-0"
       >
         <TableShell
           head={
             <>
-              <Th>Machine</Th>
-              <Th className="text-right">Service at (hrs)</Th>
-              <Th className="text-right">Current (hrs)</Th>
-              <Th>Usage</Th>
-              <Th>Status</Th>
+              <Th>{t('col.machine')}</Th>
+              <Th className="text-right">{t('col.serviceAt')}</Th>
+              <Th className="text-right">{t('col.current')}</Th>
+              <Th>{t('col.usage')}</Th>
+              <Th>{t('col.status')}</Th>
             </>
           }
         >
@@ -199,7 +199,7 @@ export default function FleetHealth() {
                     <Bar pct={pct} tone={overdue ? 'repair' : s.status === 'due' ? 'pending' : 'available'} height="h-1.5" />
                     {overdue ? (
                       <span className="shrink-0 text-xs font-bold text-red-600">
-                        {s.overdueHrs} hrs overdue
+                        {t('fh.hoursOverdue', { count: s.overdueHrs })}
                       </span>
                     ) : null}
                   </div>
@@ -216,17 +216,17 @@ export default function FleetHealth() {
       {/* Spares + diesel */}
       <div className="grid gap-4 lg:grid-cols-2">
         <Panel
-          title="Spares Stock"
-          subtitle="Warehouse levels vs. reorder point"
+          title={t('fh.spares.title')}
+          subtitle={t('fh.spares.sub')}
           bodyClass="!px-0 !py-0"
         >
           <TableShell
             head={
               <>
-                <Th>Part</Th>
-                <Th className="text-right">Stock</Th>
-                <Th className="text-right">Min</Th>
-                <Th>Status</Th>
+                <Th>{t('col.part')}</Th>
+                <Th className="text-right">{t('col.stock')}</Th>
+                <Th className="text-right">{t('col.min')}</Th>
+                <Th>{t('col.status')}</Th>
               </>
             }
           >
@@ -246,18 +246,18 @@ export default function FleetHealth() {
         </Panel>
 
         <Panel
-          title="Diesel Anomalies"
-          subtitle="Actual vs. expected consumption per machine"
+          title={t('fh.diesel.title')}
+          subtitle={t('fh.diesel.sub')}
           bodyClass="!px-0 !py-0"
         >
           <TableShell
             head={
               <>
-                <Th>Machine</Th>
-                <Th className="text-right">Expected</Th>
-                <Th className="text-right">Actual</Th>
-                <Th>Variance</Th>
-                <Th>Status</Th>
+                <Th>{t('col.machine')}</Th>
+                <Th className="text-right">{t('col.expected')}</Th>
+                <Th className="text-right">{t('col.actual')}</Th>
+                <Th>{t('col.variance')}</Th>
+                <Th>{t('col.status')}</Th>
               </>
             }
           >
@@ -287,9 +287,9 @@ export default function FleetHealth() {
             ))}
           </TableShell>
           <p className="border-t border-slate-100 px-5 py-3 text-xs text-slate-400">
-            Estimated diesel cost impact:{' '}
+            {t('fh.dieselImpact')}{' '}
             <span className="font-mono font-semibold text-slate-600">
-              {paiseToRupees(240000)} / anomaly
+              {paiseToRupees(240000)} {t('fh.perAnomaly')}
             </span>
           </p>
         </Panel>
