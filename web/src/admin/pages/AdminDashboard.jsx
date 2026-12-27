@@ -6,20 +6,16 @@ import {
   HandCoins,
   LayoutDashboard,
   PhoneMissed,
-  RefreshCw,
   Tractor,
   TrendingUp,
   Wallet,
-  Wrench,
 } from 'lucide-react'
 import { PageLoader } from '../../components/Loader'
-import { Link } from 'react-router-dom'
 import { LIVE_TABLES, useLiveApi } from '../../lib/realtime'
 import { useLang } from '../../lib/i18n'
 import { formatDate, paiseToRupees } from '../../lib/format'
 import {
   Bar,
-  Button,
   Kpi,
   PageHeader,
   Panel,
@@ -31,7 +27,7 @@ import {
 
 export default function AdminDashboard() {
   const { t } = useLang()
-  const { data, loading, error, reload, live } = useLiveApi('/admin/dashboard', {
+  const { data, loading, error } = useLiveApi('/admin/dashboard', {
     tables: LIVE_TABLES,
     pollMs: 30000,
   })
@@ -74,20 +70,6 @@ export default function AdminDashboard() {
           villages: owner.villages,
           farmers: owner.farmers.toLocaleString('en-IN'),
         })}
-        actions={
-          <>
-            <StatusPill status={live ? 'available' : 'info'} label={live ? t('common.live') : t('common.polling')} live={live} />
-            <Button variant="ghost" onClick={reload} aria-label={t('common.refresh')}>
-              <RefreshCw className="h-4 w-4" /> {t('common.refresh')}
-            </Button>
-            <Button as={Link} to="/admin/financials" variant="ghost">
-              <CircleDollarSign className="h-4 w-4" /> {t('nav.financials')}
-            </Button>
-            <Button as={Link} to="/admin/fleet-health" variant="primary">
-              <Wrench className="h-4 w-4" /> {t('nav.fleetHealth')}
-            </Button>
-          </>
-        }
       />
 
       {/* Today's counts */}

@@ -19,6 +19,7 @@ from ..db import get_db
 from ..models import Booking, Machine, Operator, Profile
 from ..models_ops import Invoice, JobLog, OperatorBilling, Payment
 from ..security import require
+from .jobs import accrue_engine_hours
 
 router = APIRouter(tags=["billing"], dependencies=[Depends(require("owner", "staff"))])
 staff = require("owner", "staff")
@@ -240,6 +241,14 @@ def list_invoices(farmer_id: int | None = None, unpaid: bool = False, db: Sessio
 def release_booking(db: Session, booking: Booking) -> None:
     """Mark the trip billed and hand the machine, implement and operator back to the pool."""
     booking.status = "billed"
+
+    # Closing the trip adds its run hours to the machine's hour meter so Service Due reflects real
+    # usage. If an operator already finished the job log, that log's hours were added on finish, so
+    # skip here to avoid counting the same trip twice; otherwise fall back to the planned job hours.
+    job = db.scalar(select(JobLog).where(JobLog.booking_id == booking.id))
+    if job is None or job.end_hours is None:
+        accrue_engine_hours(db, booking, booking.estimated_hours)
+
     for machine_id in {booking.machine_id, booking.implement_id} - {None}:
         machine = db.get(Machine, machine_id)
         if machine:

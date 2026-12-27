@@ -5,15 +5,16 @@ import {
   HandCoins,
   Landmark,
   ReceiptIndianRupee,
-  ShieldCheck,
   Smartphone,
   Users,
   Wallet,
 } from 'lucide-react'
+import { jsPDF } from 'jspdf'
+import autoTable from 'jspdf-autotable'
 import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
-import { formatDate, paiseToRupees } from '../../lib/format'
+import { formatDate, paiseToRupees, statusBadge } from '../../lib/format'
 import {
   Bar,
   Button,
@@ -47,6 +48,112 @@ export default function Financials() {
   const { summary, invoices, modes, payroll } = data
   const maxMode = Math.max(...modes.map((m) => m.amount), 1)
 
+  const money = (value) => `Rs ${paiseToRupees(value, { symbol: false })}`
+
+  // Build a PDF of everything on this page: the KPI summary, the payment-mode split, the invoice
+  // register and the operator payroll, so the whole Financials analysis can be saved or shared.
+  const handleExport = () => {
+    const doc = new jsPDF({ unit: 'pt', format: 'a4' })
+    const pageWidth = doc.internal.pageSize.getWidth()
+    const margin = 40
+    const contentWidth = pageWidth - margin * 2
+    let y = 50
+
+    // Report header
+    doc.setFont('helvetica', 'bold')
+    doc.setFontSize(18)
+    doc.setTextColor(15, 23, 42)
+    doc.text(t('fin.title'), margin, y)
+    doc.setFont('helvetica', 'normal')
+    doc.setFontSize(10)
+    doc.setTextColor(100, 116, 139)
+    y += 16
+    doc.text(t('fin.subtitle'), margin, y, { maxWidth: contentWidth })
+    y += 14
+    doc.text(formatDate(new Date(), { withTime: true }), margin, y)
+    y += 8
+    doc.setDrawColor(226, 232, 240)
+    doc.line(margin, y, pageWidth - margin, y)
+
+    const heading = (title, at) => {
+      doc.setFont('helvetica', 'bold')
+      doc.setFontSize(12)
+      doc.setTextColor(15, 23, 42)
+      doc.text(title, margin, at)
+      return at + 6
+    }
+
+    // Summary KPIs
+    autoTable(doc, {
+      startY: heading('Summary', y + 22),
+      margin: { left: margin, right: margin },
+      theme: 'grid',
+      head: [[t('fin.kpi.invoiced'), t('fin.kpi.collected'), t('fin.kpi.outstanding'), t('fin.kpi.payroll')]],
+      body: [[
+        money(summary.invoiced),
+        money(summary.collected),
+        money(summary.outstanding),
+        money(summary.payroll),
+      ]],
+      headStyles: { fillColor: [37, 99, 235], textColor: 255, halign: 'center' },
+      bodyStyles: { halign: 'center', fontStyle: 'bold' },
+      styles: { fontSize: 10, cellPadding: 8 },
+    })
+    y = doc.lastAutoTable.finalY + 24
+
+    // Payment mode split
+    autoTable(doc, {
+      startY: heading(t('fin.modes.title'), y),
+      margin: { left: margin, right: margin },
+      theme: 'striped',
+      head: [['Mode', 'Bills', t('col.amount')]],
+      body: modes.map((m) => [m.mode, String(m.count), money(m.amount)]),
+      headStyles: { fillColor: [37, 99, 235], textColor: 255 },
+      columnStyles: { 1: { halign: 'right' }, 2: { halign: 'right' } },
+      styles: { fontSize: 10, cellPadding: 5 },
+    })
+    y = doc.lastAutoTable.finalY + 24
+
+    // Invoice register
+    autoTable(doc, {
+      startY: heading(t('fin.invoices.title'), y),
+      margin: { left: margin, right: margin },
+      theme: 'striped',
+      head: [[
+        t('col.invoice'), t('col.farmer'), t('col.village'), t('col.service'),
+        t('col.basis'), t('col.mode'), t('col.amount'), t('col.status'), t('col.date'),
+      ]],
+      body: invoices.map((inv) => [
+        inv.id, inv.farmer, inv.village, inv.service, inv.basis, inv.mode,
+        money(inv.amount), statusBadge(inv.status).label, formatDate(inv.date),
+      ]),
+      headStyles: { fillColor: [37, 99, 235], textColor: 255 },
+      columnStyles: { 6: { halign: 'right' } },
+      styles: { fontSize: 8, cellPadding: 4 },
+    })
+    y = doc.lastAutoTable.finalY + 24
+
+    // Operator payroll
+    autoTable(doc, {
+      startY: heading(t('fin.payroll.title'), y),
+      margin: { left: margin, right: margin },
+      theme: 'striped',
+      head: [[
+        t('col.operator'), t('col.shift'), t('col.jobs'), t('col.ratePerJob'),
+        t('col.overtime'), t('col.netPay'), t('col.status'),
+      ]],
+      body: payroll.map((p) => [
+        p.name, p.shift, String(p.jobs), money(p.rate), money(p.overtime), money(p.net),
+        statusBadge(p.status).label,
+      ]),
+      headStyles: { fillColor: [37, 99, 235], textColor: 255 },
+      columnStyles: { 2: { halign: 'right' }, 3: { halign: 'right' }, 4: { halign: 'right' }, 5: { halign: 'right' } },
+      styles: { fontSize: 8.5, cellPadding: 4 },
+    })
+
+    doc.save(`dharti-financials-${new Date().toISOString().slice(0, 10)}.pdf`)
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -55,14 +162,9 @@ export default function Financials() {
         title={t('fin.title')}
         subtitle={t('fin.subtitle')}
         actions={
-          <>
-            <Button variant="ghost">
-              <Download className="h-4 w-4" /> {t('fin.export')}
-            </Button>
-            <Button variant="primary">
-              <ShieldCheck className="h-4 w-4" /> {t('fin.gstExempt')}
-            </Button>
-          </>
+          <Button variant="ghost" onClick={handleExport}>
+            <Download className="h-4 w-4" /> {t('fin.export')}
+          </Button>
         }
       />
 

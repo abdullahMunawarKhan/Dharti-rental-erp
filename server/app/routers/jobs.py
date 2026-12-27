@@ -13,12 +13,27 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Profile
+from ..models import Booking, Machine, Profile
 from ..models_ops import JobLog
 from ..security import require
 
 router = APIRouter(tags=["jobs"], dependencies=[Depends(require("owner", "staff"))])
 staff = require("owner", "staff")
+
+
+def accrue_engine_hours(db: Session, booking: Booking, hours: Decimal | None) -> None:
+    """Add a finished job's run hours to the hour meter of every engined machine on the booking.
+
+    The Service Due panel reads `machines.engine_hours`, so this is what makes a tool's usage climb
+    as it is worked. Implements (rotavator, seed drill, straw reaper) have `has_engine = false` and are
+    skipped; only the tractor/harvester hour meter counts up.
+    """
+    if not hours or hours <= 0:
+        return
+    for machine_id in {booking.machine_id, booking.implement_id} - {None}:
+        machine = db.get(Machine, machine_id)
+        if machine is not None and machine.has_engine:
+            machine.engine_hours = (machine.engine_hours or Decimal(0)) + hours
 
 
 class JobLogOut(BaseModel):
@@ -79,11 +94,20 @@ def finish_job(job_id: int, body: FinishIn, db: Session = Depends(get_db)):
     job = db.get(JobLog, job_id)
     if not job:
         raise HTTPException(404, "No such job log")
+    was_finished = job.finished_at is not None
     job.end_hours = body.end_hours
     job.area_acres = body.area_acres
     if body.photo_path is not None:
         job.photo_path = body.photo_path
     job.finished_at = datetime.now(timezone.utc)
+
+    # Finishing the job is what turns the trip's run hours into machine usage for Service Due.
+    # Only the first finish accrues, so re-finishing can never count the same hours twice.
+    if not was_finished:
+        booking = db.get(Booking, job.booking_id)
+        if booking is not None:
+            accrue_engine_hours(db, booking, job.end_hours - job.start_hours)
+
     db.commit()
     db.refresh(job)
     return job

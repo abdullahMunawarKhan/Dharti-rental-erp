@@ -1,8 +1,5 @@
-import { useState } from 'react'
 import {
   AlertTriangle,
-  ArrowLeftRight,
-  CheckCircle2,
   Droplet,
   Fuel,
   PackageCheck,
@@ -12,7 +9,7 @@ import {
 import { PageLoader } from '../../components/Loader'
 import { useApi } from '../../lib/api'
 import { useLang } from '../../lib/i18n'
-import { formatDate, paiseToRupees } from '../../lib/format'
+import { paiseToRupees } from '../../lib/format'
 import {
   Bar,
   Button,
@@ -25,12 +22,9 @@ import {
   Th,
 } from '../../components/layouts/dashboard-ui'
 
-const PRIORITY_PILL = { high: 'repair', medium: 'pending', low: 'info' }
-
 export default function FleetHealth() {
   const { t } = useLang()
   const { data, loading, error } = useApi('/admin/fleet-health')
-  const [reassigned, setReassigned] = useState(false)
 
   if (loading) return <PageLoader />
   if (error || !data) {
@@ -44,7 +38,7 @@ export default function FleetHealth() {
     )
   }
 
-  const { breakdowns, serviceDue, spares, dieselAnomalies, reassign } = data
+  const { breakdowns, serviceDue, spares, dieselAnomalies } = data
   const openBreakdowns = breakdowns.filter((b) => b.status !== 'resolved').length
   const overdueService = serviceDue.filter((s) => s.status === 'overdue').length
   const reorderSpares = spares.filter((s) => s.status === 'reorder')
@@ -92,82 +86,6 @@ export default function FleetHealth() {
           </Button>
         </div>
       ) : null}
-
-      {/* Breakdowns queue */}
-      <Panel
-        title={t('fh.queue.title')}
-        subtitle={t('fh.queue.sub')}
-        action={<StatusPill status="breakdown" label={t('fh.open', { count: openBreakdowns })} live />}
-      >
-        <ul className="space-y-3">
-          {breakdowns.map((b) => (
-            <li
-              key={b.id}
-              className="flex flex-col gap-3 rounded-xl border border-slate-200 p-4 sm:flex-row sm:items-center sm:justify-between"
-            >
-              <div className="min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p className="text-sm font-bold text-slate-900">{b.machine}</p>
-                  <StatusPill status={PRIORITY_PILL[b.priority]} label={t('fh.priority', { level: t(`prio.${b.priority}`) })} />
-                  <StatusPill status={b.status} />
-                </div>
-                <p className="mt-1 text-sm text-slate-600">{b.issue}</p>
-                <p className="mt-0.5 text-xs text-slate-400">
-                  {b.reportedBy} · {formatDate(b.at, { withTime: true })}
-                  {b.queuedFarmers > 0 ? ` · ${t('fh.queuedFarmers', { count: b.queuedFarmers })}` : ''}
-                </p>
-              </div>
-              {b.status !== 'resolved' ? (
-                <Button variant="soft" className="shrink-0">
-                  <ArrowLeftRight className="h-4 w-4" /> {t('fh.reassign')}
-                </Button>
-              ) : (
-                <span className="inline-flex shrink-0 items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                  <CheckCircle2 className="h-4 w-4" /> {t('fh.resolved')}
-                </span>
-              )}
-            </li>
-          ))}
-        </ul>
-
-        {/* Bulk reassign action */}
-        <div className="mt-4 flex flex-col gap-3 rounded-xl border border-brand-100 bg-brand-50/60 p-4 sm:flex-row sm:items-center sm:justify-between">
-          <div className="flex items-start gap-3">
-            <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-brand-600 text-white">
-              <ArrowLeftRight className="h-4 w-4" />
-            </span>
-            <div>
-              <p className="text-sm font-bold text-slate-900">
-                {t('fh.bulk.title', { from: reassign.from, to: reassign.to })}
-              </p>
-              <p className="text-xs text-slate-600">
-                {t('fh.bulk.sub', { count: reassign.queuedFarmers })}
-              </p>
-            </div>
-          </div>
-          <Button
-            variant={reassigned ? 'soft' : 'primary'}
-            className="shrink-0"
-            disabled={reassigned}
-            onClick={() => setReassigned(true)}
-          >
-            {reassigned ? (
-              <>
-                <CheckCircle2 className="h-4 w-4" /> {t('fh.reassigned')}
-              </>
-            ) : (
-              <>
-                <ArrowLeftRight className="h-4 w-4" /> {t('fh.bulk.btn')}
-              </>
-            )}
-          </Button>
-        </div>
-        {reassigned ? (
-          <p className="mt-2 text-xs font-semibold text-emerald-700">
-            {t('fh.bulk.done', { count: reassign.queuedFarmers })}
-          </p>
-        ) : null}
-      </Panel>
 
       {/* Service due */}
       <Panel

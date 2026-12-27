@@ -9,12 +9,12 @@ from decimal import Decimal
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import ACTIVE, Booking, Call, Farmer, Machine, Operator, Profile, Village
+from ..models import ACTIVE, Booking, Call, Farmer, Machine, Profile, Village
 from ..models_ops import Breakdown, DieselLog, Invoice, JobLog, Payment, Repair, SparePart, SpareUsage
 from ..security import require
 
@@ -613,26 +613,28 @@ def admin_financials(
     )
     outstanding = _int(db.scalar(text(f"SELECT COALESCE(SUM(due_paise), 0) FROM {BALANCES}")))
 
-    # Payroll: operator hours logged this month x their hourly rate (there is no payroll table).
+    # Payroll: what each operator is owed this month, read straight from operator_billing — the same
+    # rows the Operator Billing screen lists. That way a trip billed to an operator shows up here the
+    # moment it is recorded, instead of only when a job log happens to exist.
     payroll_rows = db.execute(
-        select(
-            Operator.id,
-            Operator.name,
-            Operator.hourly_rate_paise,
-            func.count(JobLog.id),
-            func.coalesce(
-                func.sum(func.coalesce(JobLog.end_hours, JobLog.start_hours) - JobLog.start_hours), 0
-            ),
-        )
-        .select_from(Operator)
-        .outerjoin(JobLog, and_(JobLog.operator_id == Operator.id, JobLog.started_at >= start_month))
-        .group_by(Operator.id)
-        .order_by(Operator.name)
+        text(
+            "SELECT o.id, o.name, o.hourly_rate_paise, "
+            "COUNT(ob.id) AS jobs, "
+            "COALESCE(SUM(ob.amount_paise), 0) AS net, "
+            "COALESCE(BOOL_OR(ob.status = 'due'), false) AS has_due "
+            "FROM public.operators o "
+            "LEFT JOIN public.operator_billing ob "
+            "  ON ob.operator_id = o.id AND ob.created_at >= :since "
+            "GROUP BY o.id, o.name, o.hourly_rate_paise "
+            "ORDER BY o.name"
+        ),
+        {"since": start_month},
     ).all()
     payroll = []
     payroll_total = 0
-    for oid, name, rate, jobs, hours in payroll_rows:
-        net = int(round(float(hours or 0) * _int(rate)))
+    for oid, name, rate, jobs, net, has_due in payroll_rows:
+        net = _int(net)
+        jobs = _int(jobs)
         payroll_total += net
         payroll.append(
             PayrollOut(
@@ -640,11 +642,11 @@ def admin_financials(
                 name=name,
                 role="Operator",
                 shift="Day",
-                jobs=_int(jobs),
+                jobs=jobs,
                 rate=_int(rate),
                 overtime=0,
                 net=net,
-                status="due",
+                status="due" if has_due or jobs == 0 else "paid",
             )
         )
 
@@ -860,13 +862,28 @@ def admin_fleet_health(
             )
         )
 
+    # Accumulated usage for the hour-meter. `machines.engine_hours` is the running meter (fed as jobs
+    # are finished/billed), but for any machine whose meter was never fed we also derive usage from
+    # its completed jobs — a finished job log's hours, or the planned job hours when no log was kept.
+    # Taking the larger of the two never double-counts a trip, and still lights up Service Due for jobs
+    # completed before the meter started recording.
+    derived_hours = {
+        mid: float(hrs or 0)
+        for mid, hrs in db.execute(
+            text(
+                "SELECT b.machine_id, "
+                "COALESCE(SUM(COALESCE(j.end_hours - j.start_hours, b.estimated_hours)), 0) "
+                "FROM public.bookings b "
+                "LEFT JOIN public.job_logs j ON j.booking_id = b.id AND j.end_hours IS NOT NULL "
+                "WHERE b.machine_id IS NOT NULL AND b.status IN ('done', 'billed') "
+                "GROUP BY b.machine_id"
+            )
+        ).all()
+    }
+
     service_due = []
-    for m in db.scalars(
-        select(Machine)
-        .where(Machine.has_engine.is_(True))
-        .order_by(Machine.engine_hours - Machine.next_service_hours)
-    ).all():
-        current = float(m.engine_hours or 0)
+    for m in db.scalars(select(Machine).where(Machine.has_engine.is_(True))).all():
+        current = round(max(derived_hours.get(m.id, 0.0), float(m.engine_hours or 0)), 1)
         due_at = float(m.next_service_hours or 0)
         remaining = due_at - current
         status = "overdue" if remaining <= 0 else ("due" if remaining <= SERVICE_SOON_HOURS else "ok")
@@ -880,6 +897,8 @@ def admin_fleet_health(
                 status=status,
             )
         )
+    # Most urgent first: the machine closest to (or past) its next service.
+    service_due.sort(key=lambda r: r.dueAt - r.current)
 
     spares = [
         SpareRowOut(
