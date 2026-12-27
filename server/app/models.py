@@ -101,6 +101,9 @@ class Machine(Base):
     engine_hours: Mapped[Decimal] = mapped_column(server_default=text("0"))
     next_service_hours: Mapped[Decimal] = mapped_column(server_default=text("250"))
     status: Mapped[str] = mapped_column(server_default=text("'available'"))  # available | under_repair
+    loan_emi_paise: Mapped[int] = mapped_column(server_default=text("0"))  # monthly loan EMI (paise)
+    subsidy_percent: Mapped[Decimal] = mapped_column(server_default=text("0"))
+    subsidy_status: Mapped[str | None] = mapped_column(server_default=text("'na'"))  # na | pending | approved | received
     created_at: Mapped[datetime] = created()
 
 

@@ -45,12 +45,13 @@ export function LangToggle({ size = 'md' }) {
 }
 
 function Brand({ onNavigate }) {
+  const { t } = useLang()
   return (
     <a
       href="#top"
       onClick={onNavigate}
       className="flex items-center gap-2.5"
-      aria-label="Dharti Agri Rentals home"
+      aria-label={t('brand.aria')}
     >
       <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-brand-500 to-brand-700 text-white shadow-sm">
         <Leaf className="h-5 w-5" strokeWidth={2.4} />
@@ -60,7 +61,7 @@ function Brand({ onNavigate }) {
           Dharti <span className="text-brand-600">Agri</span> Rentals
         </span>
         <span className="mt-0.5 text-[10px] font-semibold uppercase tracking-[0.16em] text-slate-400">
-          Indore • 40 Villages
+          {t('brand.sub')}
         </span>
       </span>
     </a>
@@ -157,7 +158,7 @@ export default function Navbar() {
                   className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700"
                 >
                   <LayoutDashboard className="h-4 w-4" />
-                  Go to Dashboard
+                  {t('nav.goDashboard')}
                 </Link>
                 <button
                   type="button"
@@ -165,7 +166,7 @@ export default function Navbar() {
                   className="inline-flex items-center gap-1.5 whitespace-nowrap text-sm font-semibold text-slate-500 transition-colors hover:text-slate-800"
                 >
                   <LogOut className="h-4 w-4" />
-                  Sign Out
+                  {t('console.signOut')}
                 </button>
               </>
             ) : (
@@ -182,7 +183,7 @@ export default function Navbar() {
                   className="inline-flex items-center gap-2 whitespace-nowrap rounded-full bg-brand-600 px-4 py-2 text-sm font-semibold text-white shadow-sm transition-colors hover:bg-brand-700"
                 >
                   <LogIn className="h-4 w-4" />
-                  Login
+                  {t('nav.login')}
                 </Link>
               </>
             )}
@@ -227,7 +228,7 @@ export default function Navbar() {
                   className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white"
                 >
                   <LayoutDashboard className="h-4 w-4" />
-                  Go to Dashboard
+                  {t('nav.goDashboard')}
                 </Link>
                 <button
                   type="button"
@@ -235,7 +236,7 @@ export default function Navbar() {
                   className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full border border-slate-200 px-4 py-2.5 text-sm font-semibold text-slate-700"
                 >
                   <LogOut className="h-4 w-4" />
-                  Sign Out
+                  {t('console.signOut')}
                 </button>
               </>
             ) : (
@@ -246,7 +247,7 @@ export default function Navbar() {
                   className="mt-2 inline-flex w-full items-center justify-center gap-2 rounded-full bg-brand-600 px-4 py-2.5 text-sm font-semibold text-white"
                 >
                   <LogIn className="h-4 w-4" />
-                  Login
+                  {t('nav.login')}
                 </Link>
                 <a
                   href="#top"
