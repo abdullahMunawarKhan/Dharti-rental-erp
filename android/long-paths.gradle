@@ -1,0 +1,7 @@
+// Windows only. The Android SDK's own ninja (1.10) fails on paths over 260 characters, which this project has.
+// Put ninja.exe 1.12 or newer in android/.tools/ and build with:  gradlew -I ../long-paths.gradle assembleRelease
+def ninja = new File(initscript.sourceFile.parentFile, '.tools/ninja.exe').absolutePath.replace('\\', '/')
+allprojects {
+    plugins.withId('com.android.application') { android.defaultConfig.externalNativeBuild.cmake.arguments "-DCMAKE_MAKE_PROGRAM=${ninja}" }
+    plugins.withId('com.android.library') { android.defaultConfig.externalNativeBuild.cmake.arguments "-DCMAKE_MAKE_PROGRAM=${ninja}" }
+}

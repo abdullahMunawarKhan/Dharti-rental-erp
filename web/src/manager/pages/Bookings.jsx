@@ -16,6 +16,7 @@ import {
 import { PageLoader } from '../../components/Loader'
 import { api, useApi } from '../../lib/api'
 import { formatDate } from '../../lib/format'
+import { useLiveReload } from '../../lib/live'
 import { Toggle } from '../../components/ui'
 import TripBillingModal from '../../components/TripBillingModal'
 import {
@@ -69,6 +70,16 @@ function billingLabel(booking) {
   return `${Number(booking.billing_quantity)} ${BILLING_UNIT[booking.service] ?? ''}`.trim()
 }
 
+/** Field size: the confirmed acres, else what the farmer said on the phone ("3 bigha"), or "—". */
+function fieldSizeLabel(booking) {
+  if (booking.estimated_acres) return `${Number(booking.estimated_acres)}`
+  const { field_size: size, field_unit: unit } = booking.details ?? {}
+  if (!(Number(size) > 0)) return '—'
+  return unit === 'acre' ? `${Number(size)}` : `${Number(size)} ${unit ?? ''}`.trim()
+}
+
+const FROM_PHONE = ['call', 'missed_call']
+
 /** Booking status -> [label, pill tone]. Tones are ones StatusPill already resolves. */
 const STATUS_META = {
   draft: ['Draft', 'pending'],
@@ -94,6 +105,7 @@ const GROUP = { pending: PENDING, active: ACTIVE, finished: FINISHED }
 
 export default function Bookings() {
   const { data, loading, error, reload } = useApi('/bookings')
+  useLiveReload('bookings', reload)
   const [tab, setTab] = useState('all')
   const [allocating, setAllocating] = useState(null) // booking whose allocate modal is open
   const [viewing, setViewing] = useState(null) // confirmed booking whose details modal is open
@@ -120,7 +132,13 @@ export default function Bookings() {
     reload()
   }
 
-  if (loading) return <PageLoader />
+  async function propose(bookingId, payload) {
+    await api.post(`/bookings/${bookingId}/propose`, payload)
+    reload()
+  }
+
+  // Keep the list (and any open window) on screen during a live reload.
+  if (loading && !data) return <PageLoader />
   if (error || !data) {
     return (
       <PageHeader
@@ -186,19 +204,31 @@ export default function Bookings() {
                     <UserRound className="h-3.5 w-3.5 text-slate-400" />
                     {b.farmer_name ?? `Farmer #${b.farmer_id ?? '—'}`}
                   </span>
-                  <span className="text-xs text-slate-400">BK-{b.id}</span>
+                  <span className="flex items-center gap-1.5 text-xs text-slate-400">
+                    BK-{b.id}
+                    {FROM_PHONE.includes(b.source) ? (
+                      <span className="inline-flex items-center gap-1 rounded bg-brand-50 px-1.5 py-0.5 font-semibold text-brand-700">
+                        <PhoneIncoming className="h-3 w-3" /> Phone call
+                      </span>
+                    ) : null}
+                  </span>
                 </Td>
-                <Td className="text-slate-600">{SERVICE_LABEL[b.service] ?? b.service}</Td>
+                <Td className="text-slate-600">
+                  {SERVICE_LABEL[b.service] ?? b.service}
+                  {b.details?.crop ? (
+                    <span className="block text-xs capitalize text-slate-400">{b.details.crop}</span>
+                  ) : null}
+                </Td>
                 <Td className="text-slate-600">{b.village_name ?? '—'}</Td>
                 <Td className="font-mono text-xs text-slate-500">
                   {b.preferred_date ? formatDate(b.preferred_date) : '—'}
                 </Td>
                 <Td className="text-right font-mono text-slate-700">
-                  {b.estimated_acres ? Number(b.estimated_acres) : '—'}
+                  {fieldSizeLabel(b)}
                 </Td>
                 <Td className="text-right font-mono text-slate-700">{billingLabel(b)}</Td>
                 <Td>
-                  {b.status === 'draft' ? (
+                  {PENDING.includes(b.status) ? (
                     <button
                       type="button"
                       onClick={() => setAllocating(b)}
@@ -230,6 +260,7 @@ export default function Bookings() {
           booking={allocating}
           onClose={() => setAllocating(null)}
           onSubmit={allocate}
+          onPropose={propose}
         />
       ) : null}
 
@@ -414,7 +445,7 @@ function DetailRow({ icon: Icon, label, value }) {
   )
 }
 
-function AllocateModal({ booking, onClose, onSubmit }) {
+function AllocateModal({ booking, onClose, onSubmit, onPropose }) {
   const machines = useApi('/machines')
   const operators = useApi('/operators')
 
@@ -427,7 +458,8 @@ function AllocateModal({ booking, onClose, onSubmit }) {
     return toLocalInput(base)
   })
   const [hours, setHours] = useState(booking.estimated_hours ? Number(booking.estimated_hours) : 2)
-  const [saving, setSaving] = useState(false)
+  const [reason, setReason] = useState('')
+  const [saving, setSaving] = useState(null) // 'confirm' | 'propose' while sending
   const [err, setErr] = useState(null)
 
   // Available machines of a given type, most engine hours first.
@@ -466,20 +498,24 @@ function AllocateModal({ booking, onClose, onSubmit }) {
 
   async function handleSubmit(e) {
     e.preventDefault()
-    setSaving(true)
+    // The button that was pressed: confirm now, or send this plan to the farmer's app as an offer.
+    const action = e.nativeEvent.submitter?.value === 'propose' ? 'propose' : 'confirm'
+    setSaving(action)
     setErr(null)
     try {
-      await onSubmit(booking.id, {
+      const plan = {
         start: new Date(start).toISOString(),
         hours: Number(hours),
         operator_id: Number(operatorId),
         machine_id: Number(machineId),
         implement_id: implementType ? Number(implementId) : null,
-      })
+      }
+      if (action === 'propose') await onPropose(booking.id, { ...plan, reason: reason.trim() || null })
+      else await onSubmit(booking.id, plan)
       onClose()
     } catch (e2) {
       setErr(e2?.message || 'Could not allocate resources')
-      setSaving(false)
+      setSaving(null)
     }
   }
 
@@ -536,7 +572,7 @@ function AllocateModal({ booking, onClose, onSubmit }) {
                 onChange={setMachineId}
                 disabled={loadingLists || machineOptions.length === 0}
                 options={machineOptions}
-                placeholder="No available machines"
+                placeholder={loadingLists ? 'Loading…' : 'No available machines'}
               />
             </Field>
           ) : null}
@@ -548,7 +584,7 @@ function AllocateModal({ booking, onClose, onSubmit }) {
                 onChange={setImplementId}
                 disabled={loadingLists || implementOptions.length === 0}
                 options={implementOptions}
-                placeholder="No available implements"
+                placeholder={loadingLists ? 'Loading…' : 'No available implements'}
               />
             </Field>
           ) : null}
@@ -595,17 +631,42 @@ function AllocateModal({ booking, onClose, onSubmit }) {
             </Field>
           </div>
 
+          <Field label="Message to the farmer (if you send it as an offer)">
+            <input
+              type="text"
+              maxLength={200}
+              value={reason}
+              onChange={(e) => setReason(e.target.value)}
+              placeholder="Why the day, time or machine is different"
+              className={inputClass}
+            />
+          </Field>
+
+          {booking.status === 'awaiting_farmer' ? (
+            <p className="rounded-lg bg-amber-50 px-3 py-2 text-xs font-medium text-amber-800">
+              An offer is waiting for the farmer&apos;s answer. Confirm only if they agreed on the phone.
+            </p>
+          ) : null}
+
           {err ? (
             <p className="rounded-lg bg-red-50 px-3 py-2 text-xs font-medium text-red-700">{err}</p>
           ) : null}
         </div>
 
         <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
-          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+          <Button type="button" variant="ghost" onClick={onClose} disabled={Boolean(saving)}>
             Cancel
           </Button>
-          <Button type="submit" disabled={saving || serviceUnsupported || loadingLists}>
-            {saving ? 'Allocating…' : 'Confirm allocation'}
+          <Button
+            type="submit"
+            value="propose"
+            variant="ghost"
+            disabled={Boolean(saving) || serviceUnsupported || loadingLists}
+          >
+            {saving === 'propose' ? 'Sending…' : 'Send to farmer'}
+          </Button>
+          <Button type="submit" disabled={Boolean(saving) || serviceUnsupported || loadingLists}>
+            {saving === 'confirm' ? 'Allocating…' : 'Confirm allocation'}
           </Button>
         </div>
       </form>

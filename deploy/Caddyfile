@@ -1,0 +1,15 @@
+# Inside dharti-web: the website, and the API under /api. HTTPS is done by the Caddy in front.
+:80 {
+	encode gzip
+	handle_path /api/* {
+		@docs path /docs* /redoc* /openapi.json
+		respond @docs 404
+		reverse_proxy api:8000
+	}
+	handle {
+		root * /srv
+		try_files {path} /index.html
+		file_server
+		header /index.html Cache-Control no-cache
+	}
+}

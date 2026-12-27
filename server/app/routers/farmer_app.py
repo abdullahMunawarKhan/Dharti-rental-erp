@@ -9,7 +9,7 @@ Everything is scoped to the farmer linked to the caller's profile
 (`farmers.profile_id = profiles.id`) — a farmer can never touch another
 farmer's rows.
 """
-from datetime import date, datetime
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from zoneinfo import ZoneInfo
 
@@ -21,9 +21,9 @@ from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import Booking, BookingChange, Farmer, FarmerField, Profile, Village
+from ..models import ACTIVE, Booking, BookingChange, Farmer, FarmerField, Machine, Profile, Village
 from ..security import require
-from .bookings import BookingOut, out as booking_out
+from .bookings import NEEDS, BookingOut, mark_busy, out as booking_out
 
 router = APIRouter(prefix="/farmer", tags=["farmer"])
 
@@ -106,6 +106,8 @@ def apply_proposal(booking: Booking, new: dict) -> None:
             value = datetime.fromisoformat(value) if isinstance(value, str) else value
         elif key == "preferred_date":
             value = date.fromisoformat(value) if isinstance(value, str) else value
+        elif key in ("estimated_acres", "estimated_hours"):
+            value = Decimal(str(value))  # 2.5 hours must stay 2.5
         elif isinstance(value, (int, float, str)) and key != "notes":
             try:
                 value = int(value)
@@ -304,6 +306,39 @@ def delete_field(field_id: int, farmer: Farmer = Depends(mine), db: Session = De
     db.commit()
 
 
+# -------------------------------------------------------------- free machines
+SLOTS = ((6, 10), (10, 14), (14, 18))  # the part of the day a farmer can ask for (IST hours)
+
+
+class SlotOut(BaseModel):
+    start: datetime
+    end: datetime
+    free: int  # machines (with their implement) not booked in this slot; 0 once the slot has started
+
+
+@router.get("/availability", response_model=list[SlotOut], dependencies=[Depends(farmer_only)])
+def availability(service: str, date: date, db: Session = Depends(get_db)):
+    """How many machines are free in each slot of a day. RLS hides other farmers' bookings from the app,
+    so the server counts them and returns only the numbers. A guide for the farmer: staff still confirm."""
+    if service not in NEEDS:
+        raise HTTPException(422, f"service must be one of {', '.join(NEEDS)}")
+    kinds = [kind for kind in NEEDS[service] if kind]
+    machines = db.execute(select(Machine.id, Machine.type).where(
+        Machine.type.in_(kinds), Machine.status != "under_repair")).all()
+    day = datetime.combine(date, time.min, IST)
+    busy = db.execute(select(Booking.machine_id, Booking.implement_id, Booking.dispatch_at, Booking.scheduled_end)
+                      .where(Booking.status.in_(ACTIVE), Booking.dispatch_at < day + timedelta(days=1),
+                             Booking.scheduled_end > day)).all()
+    slots = []
+    for first, last in SLOTS:
+        start, end = day + timedelta(hours=first), day + timedelta(hours=last)
+        taken = {m for b in busy if b.dispatch_at < end and b.scheduled_end > start
+                 for m in (b.machine_id, b.implement_id)}
+        free = min(sum(m.type == kind and m.id not in taken for m in machines) for kind in kinds)
+        slots.append(SlotOut(start=start, end=end, free=free if start > now_ist() else 0))
+    return slots
+
+
 # ------------------------------------------------------------------ bookings
 @router.get("/bookings", response_model=list[BookingOut])
 def list_bookings(farmer: Farmer = Depends(mine), db: Session = Depends(get_db)):
@@ -393,6 +428,8 @@ def update_booking(booking_id: int, body: BookingPatch, farmer: Farmer = Depends
         booking.scheduled_start = data["scheduled_start"]
     if "billing_quantity" in data:
         booking.billing_quantity = data["billing_quantity"]
+        if data["billing_quantity"] and booking.service in MACHINE_SERVICES and booking.service != "rotavator":
+            booking.estimated_acres = data["billing_quantity"]  # billed per acre: keep what staff see in step
     if "notes" in data:
         booking.notes = data["notes"]
     if "delivery_eta_mins" in data and data["delivery_eta_mins"] is not None:
@@ -433,11 +470,16 @@ def accept_proposal(booking_id: int, farmer: Farmer = Depends(mine), db: Session
     ).order_by(BookingChange.created_at.desc()))
     proposed = (proposal.new or {}) if proposal else {}
     if proposed:
+        for machine_id in (proposed.get("machine_id"), proposed.get("implement_id")):
+            if machine_id and db.get(Machine, machine_id).status == "under_repair":
+                raise HTTPException(409, "That machine is now under repair — please call the controller")
         apply_proposal(booking, proposed)
     booking.status = "confirmed"
     db.add(BookingChange(booking_id=booking.id, kind="farmer_accepted", old=proposed or None,
                          reason="Accepted by the farmer in the app", changed_by=farmer.profile_id))
     try:
+        if proposed and booking.operator_id:
+            mark_busy(db, booking)  # inside: its queries already send the booking to the database
         db.commit()
     except IntegrityError:
         db.rollback()

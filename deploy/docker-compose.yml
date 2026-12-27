@@ -1,0 +1,24 @@
+# On the Oracle server in /opt/dharti (put there by deploy/deploy.sh). It shares the server with Unveil, whose Caddy
+# owns ports 80/443 and does the HTTPS: it passes our address on to `dharti-web` over the unveil_default network.
+name: dharti
+services:
+  api:
+    build: ./server
+    image: dharti-api
+    env_file: ./server.env          # secrets, copied by hand (never in git)
+    mem_limit: 300m
+    restart: unless-stopped
+    networks: [default]
+  web:
+    image: caddy:2
+    container_name: dharti-web
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./web:/srv:ro
+    mem_limit: 80m
+    restart: unless-stopped
+    depends_on: [api]
+    networks: [default, unveil_default]
+networks:
+  unveil_default:
+    external: true

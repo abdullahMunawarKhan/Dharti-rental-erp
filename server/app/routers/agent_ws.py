@@ -8,6 +8,7 @@ import hmac
 import json
 import logging
 from datetime import date, datetime, timezone
+from decimal import Decimal, InvalidOperation
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import func, select
@@ -15,11 +16,21 @@ from sqlalchemy import func, select
 from ..config import settings
 from ..db import SessionLocal
 from ..models import Booking, Call, Farmer, Village
-from ..security import number_key
+from ..security import number_key, same_phone
 from .bookings import SERVICES
 
 router = APIRouter()
 log = logging.getLogger("agri.agent")
+
+
+def caller_name(hello: dict) -> str | None:
+    """One quick query, answered before the call is saved, so the agent can greet a known farmer by name
+    without waiting for the slower insert (the database is far away)."""
+    phone = number_key(hello.get("caller_number"))
+    if not phone:
+        return None
+    with SessionLocal() as db:
+        return db.scalar(select(Farmer.name).where(same_phone(Farmer.phone, phone)).limit(1))
 
 
 def open_call(hello: dict) -> tuple[int, str | None]:
@@ -27,7 +38,7 @@ def open_call(hello: dict) -> tuple[int, str | None]:
         call = db.scalar(select(Call).where(Call.room == hello["room"]))
         if not call:
             phone = number_key(hello.get("caller_number"))
-            farmer = db.scalar(select(Farmer).where(Farmer.phone == phone)) if phone else None
+            farmer = db.scalar(select(Farmer).where(same_phone(Farmer.phone, phone)).limit(1)) if phone else None
             call = Call(room=hello["room"], phone=phone or "unknown", farmer_id=farmer.id if farmer else None,
                         direction=hello.get("direction") or "in", transcript=[])
             db.add(call)
@@ -53,6 +64,21 @@ def find_village(db, name: str | None) -> Village | None:
     return db.scalar(select(Village).where(func.lower(Village.name) == name.lower())) if name else None
 
 
+def spoken_acres(data: dict, village: Village | None) -> Decimal | None:
+    """The field size said on the call, in acres. Bigha differs by village, so without its size leave it empty."""
+    try:
+        size = Decimal(str(data.get("field_size") or 0))
+    except InvalidOperation:
+        return None
+    if not size.is_finite() or not 0 < size < 10000:
+        return None
+    if data.get("field_unit") == "acre":
+        return round(size, 2)
+    if data.get("field_unit") == "bigha" and village and village.bigha_to_acre:
+        return round(size * village.bigha_to_acre, 2)
+    return None
+
+
 def save_draft(call_id: int, data: dict) -> None:
     """One draft per call. Saving again replaces it, unless staff already acted on it."""
     service = str(data.get("service") or "")
@@ -66,7 +92,7 @@ def save_draft(call_id: int, data: dict) -> None:
             return
         village = find_village(db, data.get("village"))
         if not call.farmer_id and data.get("name") and number_key(call.phone):
-            farmer = db.scalar(select(Farmer).where(Farmer.phone == call.phone))
+            farmer = db.scalar(select(Farmer).where(same_phone(Farmer.phone, call.phone)).limit(1))
             if not farmer:  # first booking: register them, so they never have to repeat it
                 farmer = Farmer(name=str(data["name"]).strip()[:80], phone=call.phone,
                                 village_id=village.id if village else None)
@@ -78,7 +104,9 @@ def save_draft(call_id: int, data: dict) -> None:
         booking.farmer_id = call.farmer_id
         booking.service = service
         booking.details = data  # what the caller said, unverified: staff check it before confirming
-        booking.village_id = village.id if village else (farmer.village_id if farmer else None)
+        booking_village = village or (farmer.village if farmer else None)
+        booking.village_id = booking_village.id if booking_village else None
+        booking.estimated_acres = spoken_acres(data, booking_village)
         try:
             booking.preferred_date = date.fromisoformat(str(data.get("preferred_date")))
         except ValueError:
@@ -110,8 +138,8 @@ async def agent_link(ws: WebSocket):
         if hello.get("type") != "hello" or not hello.get("room"):
             await ws.close(code=1003)
             return
-        call_id, farmer_name = await asyncio.to_thread(open_call, hello)
-        await ws.send_json({"type": "farmer", "name": farmer_name})
+        await ws.send_json({"type": "farmer", "name": await asyncio.to_thread(caller_name, hello)})
+        call_id, _ = await asyncio.to_thread(open_call, hello)
         await asyncio.to_thread(add_lines, call_id, hello.get("transcript") or [])
         while True:
             event = json.loads(await ws.receive_text())

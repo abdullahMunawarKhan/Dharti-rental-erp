@@ -34,8 +34,17 @@ def wait_for(check, what: str, timeout: float = 20) -> None:
     raise AssertionError(f"timed out waiting for {what}")
 
 
+# Confirming a booking also marks its machines "allocated" and its operator "on_duty": put those back at the end.
+with SessionLocal() as _db:
+    statuses = {model: dict(_db.execute(select(model.id, model.status)).all()) for model in (Machine, Operator)}
+touched: dict[type, set[int]] = {Machine: set(), Operator: set()}
+
+
 def cleanup() -> None:
     with SessionLocal() as db:
+        for model, ids in touched.items():
+            for row in db.scalars(select(model).where(model.id.in_(ids))):
+                row.status = statuses[model][row.id]
         farmer_ids = db.scalars(select(Farmer.id).where(Farmer.phone.in_(phones))).all()
         db.execute(delete(Booking).where(Booking.farmer_id.in_(farmer_ids)))
         db.execute(delete(Booking).where(Booking.call_id.in_(select(Call.id).where(Call.room.like("smoke-%")))))
@@ -83,6 +92,8 @@ try:
             return r.json()
 
         def confirm(booking, start, operator, rotavator):
+            touched[Machine] |= {tractor, rotavator}
+            touched[Operator].add(operator)
             return api.post(f"/bookings/{booking['id']}/confirm", headers=staff, json={
                 "start": f"{day}T{start}:00+05:30", "hours": 3, "operator_id": operator,
                 "machine_id": tractor, "implement_id": rotavator})
@@ -146,7 +157,52 @@ try:
         me = api.get("/auth/me", headers={"Authorization": f"Bearer {signup['token']}"}).json()
         assert me["role"] == "farmer" and me["farmer_id"] == signup["farmer_id"], me
         assert api.post("/auth/farmer-signup", json={"phone": phones[2], "pin": "135790"}).status_code == 409
-        assert api.get("/bookings", headers={"Authorization": f"Bearer {signup['token']}"}).status_code == 403
+        app_user = {"Authorization": f"Bearer {signup['token']}"}
+        assert api.get("/bookings", headers=app_user).status_code == 403
+
+        # Free machines per slot: Tractor #8 (07:00 job, leaves 06:00; 10:15 job until 13:15) is out in slots 1 and 2
+        def free(service, on):
+            r = api.get("/farmer/availability", headers=app_user, params={"service": service, "date": on})
+            assert r.status_code == 200, r.text
+            return [slot["free"] for slot in r.json()]
+
+        morning, midday, afternoon = free("rotavator", day)
+        assert morning == midday == afternoon - 1, (morning, midday, afternoon)
+        assert free("rotavator", "2020-01-01") == [0, 0, 0]  # past days are never free
+        assert api.get("/farmer/availability", headers=app_user,
+                       params={"service": "tractor", "date": day}).status_code == 422
+        assert api.get("/farmer/availability", headers=staff,
+                       params={"service": "rotavator", "date": day}).status_code == 403
+
+        # A farmer's own change to a per-acre booking keeps the acres the staff see in step
+        mine = api.post("/farmer/bookings", headers=app_user, json={
+            "service": "harvester", "preferred_date": day, "billing_quantity": 3, "estimated_acres": 3}).json()
+        changed = api.patch(f"/farmer/bookings/{mine['id']}", headers=app_user, json={"billing_quantity": 4.5}).json()
+        assert float(changed["estimated_acres"]) == 4.5 and changed["village_name"] == "Hatod", changed
+
+        # Staff offer another time; nothing is confirmed until the farmer accepts in the app
+        with SessionLocal() as db:
+            harvester = db.scalar(select(Machine.id).where(Machine.type == "harvester", Machine.status == "available"))
+        touched[Machine].add(harvester)
+        touched[Operator].add(ops[0])
+
+        def offer(booking_id, start="09:00"):
+            return api.post(f"/bookings/{booking_id}/propose", headers=staff, json={
+                "start": f"{day}T{start}:00+05:30", "hours": 2.5, "operator_id": ops[0], "machine_id": harvester,
+                "reason": "Harvester is busy in the morning"})
+
+        assert api.post(f"/bookings/{mine['id']}/propose", headers=app_user, json={}).status_code == 403
+        assert offer(draft()["id"]).status_code == 422  # not a harvester job, and that farmer has no app login
+        r = offer(mine["id"])
+        assert r.status_code == 200 and r.json()["status"] == "awaiting_farmer" and not r.json()["machine_id"], r.text
+        r = api.post(f"/farmer/bookings/{mine['id']}/accept", headers=app_user)
+        assert r.status_code == 200, r.text
+        done = r.json()
+        assert done["status"] == "confirmed" and done["machine_id"] == harvester, done
+        assert float(done["estimated_hours"]) == 2.5 and done["preferred_date"] == day, done
+        assert offer(mine["id"]).status_code == 409  # already confirmed
+        with SessionLocal() as db:
+            assert db.get(Machine, harvester).status == "allocated" and db.get(Operator, ops[0]).status == "on_duty"
 
     print("smoke test passed")
 finally:

@@ -8,14 +8,15 @@ from decimal import Decimal
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.encoders import jsonable_encoder
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, aliased
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import ACTIVE, Booking, Farmer, FarmerField, Machine, Operator, Profile
+from ..models import ACTIVE, Booking, BookingChange, Farmer, FarmerField, Machine, Operator, Profile
 from ..security import require
 
 router = APIRouter(tags=["bookings"])
@@ -30,6 +31,7 @@ NEEDS = {
     "straw_reaper": ("tractor", "straw_reaper"),  # assumption: the problem statement does not say
 }
 SERVICES = (*NEEDS, "small_tool")
+WAITING = ("draft", "awaiting_farmer")  # not confirmed yet
 
 
 class BookingIn(BaseModel):
@@ -48,6 +50,10 @@ class ConfirmIn(BaseModel):
     operator_id: int
     machine_id: int
     implement_id: int | None = None
+
+
+class ProposeIn(ConfirmIn):
+    reason: str | None = Field(default=None, max_length=200)  # shown to the farmer
 
 
 class BookingOut(BaseModel):
@@ -145,38 +151,45 @@ def travel_minutes(db: Session, booking: Booking, machine_id: int, start: dateti
     return int(setting(db, key))
 
 
-@router.post("/bookings/{booking_id}/confirm", response_model=BookingOut, dependencies=[Depends(staff)])
-def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
-    booking = db.get(Booking, booking_id, with_for_update={"of": Booking})
-    if not booking:
-        raise HTTPException(404, "No such booking")
-    if booking.status != "draft":
-        raise HTTPException(409, "Only a draft can be confirmed")
+def plan(db: Session, booking: Booking, body: ConfirmIn) -> dict:
+    """Check the machine, implement and operator for this booking; returns the values to put on it."""
     if booking.service == "small_tool":
         raise HTTPException(422, "Small tools are checked out on the Tool rentals screen")
     if not booking.farmer_id:
         raise HTTPException(422, "Set the farmer first")
     machine_kind, implement_kind = NEEDS[booking.service]
-    machine = check_machine(db, body.machine_id, machine_kind)
-    implement = check_machine(db, body.implement_id, implement_kind)
+    check_machine(db, body.machine_id, machine_kind)
+    check_machine(db, body.implement_id, implement_kind)
     operator = db.get(Operator, body.operator_id)
     if not operator or operator.status != "active":
         raise HTTPException(422, "Choose an active operator")
-
     travel = travel_minutes(db, booking, body.machine_id, body.start)
-    booking.dispatch_at = body.start - timedelta(minutes=travel)
-    booking.scheduled_start = body.start
-    booking.scheduled_end = body.start + timedelta(hours=float(body.hours))
-    booking.estimated_hours = body.hours
-    booking.delivery_eta_mins = travel
-    booking.machine_id, booking.implement_id, booking.operator_id = body.machine_id, body.implement_id, body.operator_id
+    return {"dispatch_at": body.start - timedelta(minutes=travel), "scheduled_start": body.start,
+            "scheduled_end": body.start + timedelta(hours=float(body.hours)), "estimated_hours": body.hours,
+            "delivery_eta_mins": travel, "machine_id": body.machine_id, "implement_id": body.implement_id,
+            "operator_id": body.operator_id}
+
+
+def mark_busy(db: Session, booking: Booking) -> None:
+    """A confirmed booking takes its operator and machines (released when the trip is completed)."""
+    db.get(Operator, booking.operator_id).status = "on_duty"
+    for machine_id in (booking.machine_id, booking.implement_id):
+        if machine_id:
+            db.get(Machine, machine_id).status = "allocated"
+
+
+@router.post("/bookings/{booking_id}/confirm", response_model=BookingOut, dependencies=[Depends(staff)])
+def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
+    booking = db.get(Booking, booking_id, with_for_update={"of": Booking})
+    if not booking:
+        raise HTTPException(404, "No such booking")
+    if booking.status not in WAITING:  # awaiting_farmer too: the farmer may agree on the phone
+        raise HTTPException(409, "Only a draft can be confirmed")
+    for key, value in plan(db, booking, body).items():
+        setattr(booking, key, value)
     booking.status = "confirmed"
-    operator.status = "on_duty"  # the operator is now out on this trip
-    if machine:
-        machine.status = "allocated"
-    if implement:
-        implement.status = "allocated"
     try:
+        mark_busy(db, booking)  # inside: its queries already send the booking to the database
         db.commit()
     except IntegrityError as e:
         db.rollback()
@@ -184,6 +197,37 @@ def confirm(booking_id: int, body: ConfirmIn, db: Session = Depends(get_db)):
         if constraint.startswith("no_double"):
             raise HTTPException(409, "That machine or operator is already booked at this time")
         raise HTTPException(422, f"Booking rejected by the database ({constraint or 'constraint'})")
+    db.refresh(booking)
+    return out(booking)
+
+
+@router.post("/bookings/{booking_id}/propose", response_model=BookingOut)
+def propose(booking_id: int, body: ProposeIn, user: Profile = Depends(staff), db: Session = Depends(get_db)):
+    """Offer the farmer a different day, time or machine. The farmer accepts or rejects in the app
+    (farmer_app.py). Nothing is held meanwhile: the double-booking rule is applied when the farmer accepts."""
+    booking = db.get(Booking, booking_id, with_for_update={"of": Booking})
+    if not booking:
+        raise HTTPException(404, "No such booking")
+    if booking.status not in WAITING:
+        raise HTTPException(409, "Only a request that is not confirmed yet can be changed")
+    if body.start <= datetime.now(IST):
+        raise HTTPException(422, "Choose a start time in the future")
+    if booking.farmer and not booking.farmer.profile_id:
+        raise HTTPException(422, "This farmer has no app login, so call them and confirm the booking instead")
+    offer = plan(db, booking, body)
+    machines = [m for m in (body.machine_id, body.implement_id) if m]
+    if db.scalar(select(Booking.id).where(
+            Booking.id != booking.id, Booking.status.in_(ACTIVE),
+            Booking.dispatch_at < offer["scheduled_end"], Booking.scheduled_end > offer["dispatch_at"],
+            or_(Booking.machine_id.in_(machines), Booking.implement_id.in_(machines),
+                Booking.operator_id == body.operator_id)).limit(1)):
+        raise HTTPException(409, "That machine or operator is already booked at this time")
+    asked = {"preferred_date": booking.preferred_date, "scheduled_start": booking.scheduled_start}
+    offer["preferred_date"] = body.start.astimezone(IST).date()
+    db.add(BookingChange(booking_id=booking.id, kind="proposed", old=jsonable_encoder(asked),
+                         new=jsonable_encoder(offer), reason=body.reason or None, changed_by=user.id))
+    booking.status = "awaiting_farmer"
+    db.commit()
     db.refresh(booking)
     return out(booking)
 

@@ -35,8 +35,9 @@ class Config:
     stt_languages: str = field(default_factory=lambda: os.getenv("PRISMA_LANGUAGES", "hi-IN,en-IN,mr-IN"))  # expected caller languages
     # LiveKit agent: official Gnani plugin (livekit-agents[gnani]) with livekit-agent/gnani_v3.py on top, which
     # makes it send the STT model (Gnani defaults to Prisma v2.5 without it). hi-IN covers Hinglish.
-    # Which speech-to-text hears the farmer: "deepgram" (LiveKit Inference, no extra key) or "gnani".
-    stt_provider: str = field(default_factory=lambda: os.getenv("STT_PROVIDER", "deepgram").strip().lower())
+    # Which speech-to-text hears the farmer: "soniox" or "deepgram" (LiveKit Inference, no extra key), or "gnani".
+    stt_provider: str = field(default_factory=lambda: os.getenv("STT_PROVIDER", "soniox").strip().lower())
+    soniox_model: str = field(default_factory=lambda: os.getenv("SONIOX_STT_MODEL", "soniox/stt-rt-v6"))
     deepgram_model: str = field(default_factory=lambda: os.getenv("DEEPGRAM_STT_MODEL", "deepgram/nova-3"))
     deepgram_language: str = field(default_factory=lambda: os.getenv("DEEPGRAM_STT_LANGUAGE", "hi"))
     stt_model: str = field(default_factory=lambda: os.getenv("GNANI_STT_MODEL", "prisma-v3.0"))
@@ -44,6 +45,7 @@ class Config:
     tts_model: str = field(default_factory=lambda: os.getenv("GNANI_TTS_MODEL", "timbre-v3.0"))
     # Voices belong to one model: v3.0 has Shivani, Avinash, Lakshmi, ...; Nalini is v2.5 only.
     tts_voice: str = field(default_factory=lambda: os.getenv("GNANI_TTS_VOICE", "Shivani"))
+    backup_tts: str = field(default_factory=lambda: os.getenv("BACKUP_TTS_MODEL", "cartesia/sonic-3.5"))
     sample_rate: int = 8000  # telephone audio end to end
     # Guard mode: Unveil rings the owner's own phone (the mobile set in the app) through LiveKit's outbound SIP
     # trunk (Exotel) and listens.
