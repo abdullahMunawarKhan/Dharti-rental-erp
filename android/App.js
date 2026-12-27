@@ -5,6 +5,7 @@ import { ActivityIndicator, AppState, BackHandler, Pressable, View } from 'react
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { api, loadAll } from './src/api';
 import { AppContext } from './src/app-context';
+import CrashScreen from './src/CrashScreen';
 import { translator } from './src/i18n';
 import Account from './src/screens/Account';
 import Bills from './src/screens/Bills';
@@ -46,9 +47,11 @@ export default function App() {
   return (
     <SafeAreaProvider>
       <StatusBar style={session ? 'dark' : 'light'} />
-      {session === undefined ? <Splash />
-        : session ? <Main key={session.user.id} userId={session.user.id} lang={lang} setLang={chooseLang} t={t} />
-          : <Login lang={lang} setLang={chooseLang} t={t} />}
+      <CrashScreen>
+        {session === undefined ? <Splash />
+          : session ? <Main key={session.user.id} userId={session.user.id} lang={lang} setLang={chooseLang} t={t} />
+            : <Login lang={lang} setLang={chooseLang} t={t} />}
+      </CrashScreen>
     </SafeAreaProvider>
   );
 }
@@ -91,7 +94,8 @@ function Main({ userId, lang, setLang, t }) {
   useEffect(() => {
     let timer;
     const soon = () => { clearTimeout(timer); timer = setTimeout(reload, 400); };
-    const channel = supabase.channel(`farmer-${userId}`);
+    // A new name each time: an old channel with the same name may still be closing, and reusing it throws.
+    const channel = supabase.channel(`farmer-${userId}-${Date.now()}`);
     LIVE_TABLES.forEach((table) => channel.on('postgres_changes', { event: '*', schema: 'public', table }, soon));
     channel.subscribe((status) => status === 'SUBSCRIBED' && soon()); // also catches up after a lost connection
     const app = AppState.addEventListener('change', (state) => state === 'active' && soon());
