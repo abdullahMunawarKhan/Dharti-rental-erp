@@ -15,6 +15,7 @@ import {
 } from 'lucide-react'
 import { PageLoader } from '../../components/Loader'
 import { api, useApi } from '../../lib/api'
+import { getNowIST } from '../../lib/dateUtils'
 import { formatDate } from '../../lib/format'
 import { useLiveReload } from '../../lib/live'
 import { Toggle } from '../../components/ui'
@@ -454,10 +455,22 @@ function AllocateModal({ booking, onClose, onSubmit, onPropose }) {
   const [implementId, setImplementId] = useState('')
   const [operatorId, setOperatorId] = useState('')
   const [start, setStart] = useState(() => {
-    const base = booking.preferred_date ? new Date(`${booking.preferred_date}T08:00`) : new Date()
+    const base = booking.preferred_date ? new Date(`${booking.preferred_date}T08:00`) : getNowIST()
     return toLocalInput(base)
   })
-  const [hours, setHours] = useState(booking.estimated_hours ? Number(booking.estimated_hours) : 2)
+  const [hours, setHours] = useState(() => {
+    if (booking.estimated_hours != null && Number(booking.estimated_hours) > 0) {
+      return Number(booking.estimated_hours)
+    }
+    if (
+      BILLING_UNIT[booking.service] === 'hrs' &&
+      booking.billing_quantity != null &&
+      Number(booking.billing_quantity) > 0
+    ) {
+      return Number(booking.billing_quantity)
+    }
+    return 2
+  })
   const [reason, setReason] = useState('')
   const [saving, setSaving] = useState(null) // 'confirm' | 'propose' while sending
   const [err, setErr] = useState(null)

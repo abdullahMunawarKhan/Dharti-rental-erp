@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
+from ..ist_time import live_now_ist
 from ..models import ACTIVE, Booking, BookingChange, Farmer, FarmerField, Machine, Profile, Village
 from ..security import require
 from .bookings import NEEDS, BookingOut, mark_busy, out as booking_out
@@ -56,8 +57,8 @@ def own_booking(db: Session, farmer: Farmer, booking_id: int) -> Booking:
 
 
 def now_ist() -> datetime:
-    """The authoritative "now" — always India Standard Time, never client-supplied."""
-    return datetime.now(IST)
+    """The authoritative "now" — live IST (GMT+05:30) synced from DB, never client/OS clock."""
+    return live_now_ist()
 
 
 def as_ist(value: datetime) -> datetime:

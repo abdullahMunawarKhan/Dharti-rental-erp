@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Route, Routes } from 'react-router-dom'
 import Advisory from './components/Advisory'
 import Analytics from './components/Analytics'
@@ -7,36 +8,40 @@ import FarmerApp from './components/FarmerApp'
 import FleetHealth from './components/FleetHealth'
 import Footer from './components/Footer'
 import Hero from './components/Hero'
+import { FullScreenLoader } from './components/Loader'
 import Modules from './components/Modules'
 import Navbar from './components/Navbar'
 import Services from './components/Services'
 import ProtectedRoute from './components/ProtectedRoute'
-import Login from './pages/Login'
-import Signup from './pages/Signup'
-import AdminLayout from './components/layouts/AdminLayout'
-import ManagerLayout from './components/layouts/ManagerLayout'
-import FarmerProvider from './farmer/FarmerProvider'
-import FarmerLayout from './farmer/FarmerLayout'
-import FarmerHome from './farmer/pages/Home'
-import FarmerOnboarding from './farmer/pages/Onboarding'
-import FarmerBook from './farmer/pages/Book'
-import FarmerBookings from './farmer/pages/Bookings'
-import FarmerSettings from './farmer/pages/Settings'
-import AdminDashboard from './admin/pages/AdminDashboard'
-import Financials from './admin/pages/Financials'
-import AdminFleetHealth from './admin/pages/FleetHealth'
-import Reports from './admin/pages/Reports'
-import DispatchBoard from './manager/pages/DispatchBoard'
-import Bookings from './manager/pages/Bookings'
-import Farmers from './manager/pages/Farmers'
-import Operators from './manager/pages/Operators'
-import Resources from './manager/pages/Resources'
-import SmallTools from './manager/pages/SmallTools'
-// Job Logs module disabled for now — re-enable when we revisit it.
-// import JobLogs from './manager/pages/JobLogs'
-import OutboxAlerts from './manager/pages/OutboxAlerts'
-import Billing from './pages/Billing'
 import { LangProvider } from './lib/i18n'
+
+// Route-level code splitting: each role console and auth screen loads on demand
+// so visitors on `/` or `/farmer` never download admin/manager bundles.
+const Login = lazy(() => import('./pages/Login'))
+const Signup = lazy(() => import('./pages/Signup'))
+const AdminLayout = lazy(() => import('./components/layouts/AdminLayout'))
+const ManagerLayout = lazy(() => import('./components/layouts/ManagerLayout'))
+const FarmerProvider = lazy(() => import('./farmer/FarmerProvider'))
+const FarmerLayout = lazy(() => import('./farmer/FarmerLayout'))
+const FarmerHome = lazy(() => import('./farmer/pages/Home'))
+const FarmerOnboarding = lazy(() => import('./farmer/pages/Onboarding'))
+const FarmerBook = lazy(() => import('./farmer/pages/Book'))
+const FarmerBookings = lazy(() => import('./farmer/pages/Bookings'))
+const FarmerSettings = lazy(() => import('./farmer/pages/Settings'))
+const AdminDashboard = lazy(() => import('./admin/pages/AdminDashboard'))
+const Financials = lazy(() => import('./admin/pages/Financials'))
+const AdminFleetHealth = lazy(() => import('./admin/pages/FleetHealth'))
+const Reports = lazy(() => import('./admin/pages/Reports'))
+const DispatchBoard = lazy(() => import('./manager/pages/DispatchBoard'))
+const Bookings = lazy(() => import('./manager/pages/Bookings'))
+const Farmers = lazy(() => import('./manager/pages/Farmers'))
+const Operators = lazy(() => import('./manager/pages/Operators'))
+const Resources = lazy(() => import('./manager/pages/Resources'))
+const SmallTools = lazy(() => import('./manager/pages/SmallTools'))
+// Job Logs module disabled for now — re-enable when we revisit it.
+// const JobLogs = lazy(() => import('./manager/pages/JobLogs'))
+const OutboxAlerts = lazy(() => import('./manager/pages/OutboxAlerts'))
+const Billing = lazy(() => import('./pages/Billing'))
 
 /** Marketing landing page — unchanged, composed from the existing sections. */
 function LandingPage() {
@@ -63,6 +68,7 @@ function App() {
   return (
     <LangProvider>
       <BrowserRouter>
+        <Suspense fallback={<FullScreenLoader />}>
         <Routes>
           <Route path="/" element={<LandingPage />} />
           <Route path="/login" element={<Login />} />
@@ -125,6 +131,7 @@ function App() {
 
           <Route path="*" element={<LandingPage />} />
         </Routes>
+        </Suspense>
       </BrowserRouter>
     </LangProvider>
   )

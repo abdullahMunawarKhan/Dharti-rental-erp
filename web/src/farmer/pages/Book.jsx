@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate } from 'react-router-dom'
 import {
   ArrowRight,
@@ -20,8 +20,12 @@ import { formatDate } from '../../lib/format'
 import {
   formatISTClock,
   getCurrentTimeHHMM,
+  getLiveNow,
+  getLiveTimestampMs,
   getTodayISODate,
   istDateTime,
+  subscribeISTTime,
+  syncISTTime,
   toISTInputValue,
 } from '../../lib/dateUtils'
 import {
@@ -90,10 +94,11 @@ export default function Book() {
 
   const [sel, setSel] = useState(emptySelection) // { tractor: 0, rotavator: 2, sprayer: 1, … }
   const [billQty, setBillQty] = useState({}) // { rotavator: '4', seed_drill: '12' } — hours or acres per service
+  const dateTouchedRef = useRef(Boolean(prefill?.preferred_date))
   const [date, setDate] = useState(getTodayISODate)
   const [startTime, setStartTime] = useState('')
   const [returnAt, setReturnAt] = useState('')
-  const [now, setNow] = useState(() => new Date())
+  const [now, setNow] = useState(() => getLiveNow())
   const [addressId, setAddressId] = useState(fields[0]?.id ?? null)
   const [editingId, setEditingId] = useState(location.state?.draft?.id ?? null)
   const [sent, setSent] = useState(false)
@@ -116,10 +121,18 @@ export default function Book() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
-  // Keep the live IST clock (reference indicator + time `min`s) ticking.
+  // Keep the live IST clock (reference indicator + time `min`s) synced to server GMT+05:30.
   useEffect(() => {
-    const id = setInterval(() => setNow(new Date()), 30000)
-    return () => clearInterval(id)
+    const unsubscribe = subscribeISTTime((liveNow) => {
+      setNow(liveNow)
+      if (!dateTouchedRef.current) setDate(getTodayISODate())
+    })
+    syncISTTime()
+    const id = setInterval(() => setNow(getLiveNow()), 15000)
+    return () => {
+      unsubscribe()
+      clearInterval(id)
+    }
   }, [])
 
   // Poll for a fresh AI-captured draft whenever the tab regains focus (i.e. the
@@ -243,7 +256,7 @@ export default function Book() {
     if (isToday && startTime && startTime <= getCurrentTimeHHMM()) return t('book.pastDateTime')
     if (isTool && returnAt) {
       const due = new Date(`${returnAt}:00+05:30`)
-      if (!Number.isNaN(due.getTime()) && due.getTime() <= Date.now()) return t('book.pastReturn')
+      if (!Number.isNaN(due.getTime()) && due.getTime() <= getLiveTimestampMs()) return t('book.pastReturn')
     }
     return ''
   }
@@ -355,7 +368,10 @@ export default function Book() {
     setEditingId(aiDraft.id)
     setSel(selectionFromBooking(aiDraft, machines, tools))
     setAddressId(aiDraft.field_id ?? fields[0]?.id ?? null)
-    if (aiDraft.preferred_date) setDate(String(aiDraft.preferred_date).slice(0, 10))
+    if (aiDraft.preferred_date) {
+      dateTouchedRef.current = true
+      setDate(String(aiDraft.preferred_date).slice(0, 10))
+    }
     if (aiDraft.scheduled_start) setStartTime(toISTInputValue(new Date(aiDraft.scheduled_start)).slice(11, 16))
     if (aiDraft.billing_quantity != null) setBillQty({ [aiDraft.service]: String(aiDraft.billing_quantity) })
     const due = pickupDueAt(aiDraft)
@@ -425,7 +441,10 @@ export default function Book() {
               type="date"
               min={todayISO}
               value={date}
-              onChange={(e) => setDate(e.target.value)}
+              onChange={(e) => {
+                dateTouchedRef.current = true
+                setDate(e.target.value)
+              }}
               className={`mt-1.5 ${inputCls}`}
             />
           </label>

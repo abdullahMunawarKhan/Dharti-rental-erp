@@ -1,5 +1,7 @@
+import { Suspense } from 'react'
 import { Link, NavLink, Outlet } from 'react-router-dom'
 import { CalendarCheck, Home, LogOut, Moon, Phone, PlusCircle, Settings, Sun } from 'lucide-react'
+import { PageLoader } from '../components/Loader'
 import { CONTROLLER_PHONE } from '../lib/farmerApi'
 import { useFarmer } from './FarmerProvider'
 import { LangToggle, ThemeToggle } from './components'
@@ -136,7 +138,9 @@ export default function FarmerLayout() {
       </header>
 
       <main className="mx-auto w-full max-w-3xl px-4 pb-28 pt-5 sm:pb-10 lg:max-w-7xl">
-        <Outlet />
+        <Suspense fallback={<PageLoader />}>
+          <Outlet />
+        </Suspense>
       </main>
 
       {/* Bottom nav (mobile) */}

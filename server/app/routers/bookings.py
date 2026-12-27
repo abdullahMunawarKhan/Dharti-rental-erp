@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session, aliased
 
 from ..app_settings import setting
 from ..db import get_db
+from ..ist_time import live_now_ist, live_today_ist
 from ..models import ACTIVE, Booking, BookingChange, Farmer, FarmerField, Machine, Operator, Profile
 from ..security import require
 
@@ -103,7 +104,7 @@ def list_bookings(status: str | None = None, db: Session = Depends(get_db)):
 def add_booking(body: BookingIn, user: Profile = Depends(staff), db: Session = Depends(get_db)):
     if body.service not in SERVICES:
         raise HTTPException(422, f"service must be one of {', '.join(SERVICES)}")
-    if body.preferred_date is not None and body.preferred_date < datetime.now(IST).date():
+    if body.preferred_date is not None and body.preferred_date < live_today_ist():
         raise HTTPException(400, "Booking date/time cannot be in the past")
     farmer = db.get(Farmer, body.farmer_id)
     if not farmer:
@@ -210,7 +211,7 @@ def propose(booking_id: int, body: ProposeIn, user: Profile = Depends(staff), db
         raise HTTPException(404, "No such booking")
     if booking.status not in WAITING:
         raise HTTPException(409, "Only a request that is not confirmed yet can be changed")
-    if body.start <= datetime.now(IST):
+    if body.start <= live_now_ist():
         raise HTTPException(422, "Choose a start time in the future")
     if booking.farmer and not booking.farmer.profile_id:
         raise HTTPException(422, "This farmer has no app login, so call them and confirm the booking instead")

@@ -3,11 +3,13 @@ import {
   History,
   PackageCheck,
   Phone,
+  Plus,
   RotateCcw,
   Send,
   SprayCan,
+  Trash2,
   UserRoundPlus,
-  X,
+  X
 } from 'lucide-react'
 import { PageLoader } from '../../components/Loader'
 import { api, useApi } from '../../lib/api'
@@ -36,6 +38,9 @@ export default function SmallTools() {
   const { data: history, reload: reloadHistory } = useApi('/tools/small/rentals')
   const [allocating, setAllocating] = useState(null) // the tool row being handed out
   const [returning, setReturning] = useState(null) // the tool row being billed back in
+  const [adding, setAdding] = useState(false)
+  const [deletingId, setDeletingId] = useState(null)
+  const [actionErr, setActionErr] = useState(null)
 
   const dailyRatePaise = rate?.daily_rate_paise ?? DEFAULT_DAILY_PAISE
 
@@ -62,6 +67,21 @@ export default function SmallTools() {
     reload()
   }
 
+  async function handleDelete(tool) {
+    if (tool.status === 'rented') return
+    if (!window.confirm(`Delete "${tool.name}" (${tool.code}) from the register?`)) return
+    setDeletingId(tool.id)
+    setActionErr(null)
+    try {
+      await api.delete(`/tools/small/${tool.id}`)
+      reload()
+    } catch (e) {
+      setActionErr(e?.message || 'Could not delete this tool.')
+    } finally {
+      setDeletingId(null)
+    }
+  }
+
   return (
     <div className="space-y-6">
       <PageHeader
@@ -69,7 +89,27 @@ export default function SmallTools() {
         eyebrow="Dispatch Console"
         title="Small Tools"
         subtitle="Small-tool register — staff hand a tool to any farmer by hand, no signup needed. Allocating a tool marks it rented automatically; returning it bills the hire and logs it to the rent history."
+        actions={
+          <Button type="button" variant="primary" onClick={() => { setActionErr(null); setAdding(true) }}>
+            <Plus className="h-4 w-4" />
+            Add tool
+          </Button>
+        }
       />
+
+      {actionErr ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
+          <span>{actionErr}</span>
+          <button
+            type="button"
+            onClick={() => setActionErr(null)}
+            aria-label="Dismiss error"
+            className="rounded p-1 text-red-500 hover:bg-red-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      ) : null}
 
       <Panel
         title="Register"
@@ -78,7 +118,11 @@ export default function SmallTools() {
       >
         {data.length === 0 ? (
           <div className="px-5 py-4">
-            <EmptyState icon={PackageCheck} title="No small tools yet" hint="Add tools to the small_tools table to see them here." />
+            <EmptyState
+              icon={PackageCheck}
+              title="No small tools yet"
+              hint="Click Add tool above to register your first sprayer or pump."
+            />
           </div>
         ) : (
           <TableShell
@@ -153,17 +197,29 @@ export default function SmallTools() {
                     <StatusPill status={t.status} />
                   </Td>
                   <Td className="text-right">
-                    {rented ? (
-                      <Button variant="ghost" size="sm" onClick={() => setReturning(t)}>
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        Return
-                      </Button>
-                    ) : (
-                      <Button variant="soft" size="sm" onClick={() => setAllocating(t)}>
-                        <UserRoundPlus className="h-3.5 w-3.5" />
-                        Allocate
-                      </Button>
-                    )}
+                    <div className="inline-flex items-center justify-end gap-1.5">
+                      {rented ? (
+                        <Button variant="ghost" size="sm" onClick={() => setReturning(t)}>
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          Return
+                        </Button>
+                      ) : (
+                        <Button variant="soft" size="sm" onClick={() => setAllocating(t)}>
+                          <UserRoundPlus className="h-3.5 w-3.5" />
+                          Allocate
+                        </Button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(t)}
+                        disabled={rented || deletingId === t.id}
+                        title={rented ? 'Allocated — return before deleting' : `Delete ${t.name}`}
+                        aria-label={`Delete ${t.name}`}
+                        className="grid h-8 w-8 place-items-center rounded-lg border border-slate-200 text-slate-400 transition-colors hover:border-red-200 hover:bg-red-50 hover:text-red-600 disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-slate-200 disabled:hover:bg-transparent disabled:hover:text-slate-400"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
                   </Td>
                 </tr>
               )
@@ -242,6 +298,13 @@ export default function SmallTools() {
           </TableShell>
         )}
       </Panel>
+
+      {adding ? (
+        <AddToolModal
+          onClose={() => setAdding(false)}
+          onDone={() => { setAdding(false); reload() }}
+        />
+      ) : null}
 
       {allocating ? (
         <AllocateModal tool={allocating} onClose={() => setAllocating(null)} onDone={() => { setAllocating(null); reload() }} />
@@ -555,6 +618,109 @@ function AllocateModal({ tool, onClose, onDone }) {
           </Button>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Add a new physical small tool directly into the `small_tools` table. */
+function AddToolModal({ onClose, onDone }) {
+  const [name, setName] = useState('')
+  const [kind, setKind] = useState('sprayer')
+  const [code, setCode] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState(null)
+
+  const invalid = !name.trim()
+
+  async function submit(e) {
+    e.preventDefault()
+    if (invalid) {
+      setErr('Enter the tool name.')
+      return
+    }
+    setSaving(true)
+    setErr(null)
+    try {
+      await api.post('/tools/small', {
+        name: name.trim(),
+        kind,
+        code: code.trim() ? code.trim().toUpperCase() : null,
+      })
+      onDone()
+    } catch (e2) {
+      setErr(e2?.message || 'Could not add this tool.')
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4 backdrop-blur-sm">
+      <form
+        onSubmit={submit}
+        className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xl"
+      >
+        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+          <div className="flex items-center gap-2">
+            <span className="grid h-9 w-9 place-items-center rounded-lg bg-brand-50 text-brand-600">
+              <Plus className="h-4.5 w-4.5" />
+            </span>
+            <div>
+              <h2 className="text-sm font-bold text-slate-900">Add new tool</h2>
+              <p className="text-xs text-slate-400">Saved directly to the small-tools register</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="grid h-8 w-8 place-items-center rounded-lg text-slate-500 hover:bg-slate-100"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div className="grid gap-4 px-5 py-5">
+          <Field label="Tool name">
+            <input
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Battery Sprayer — 20L"
+              autoFocus
+              required
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Type">
+            <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputClass}>
+              <option value="sprayer">Sprayer</option>
+              <option value="pump">Pump</option>
+            </select>
+          </Field>
+          <Field label="Tool code (optional)">
+            <input
+              value={code}
+              onChange={(e) => setCode(e.target.value)}
+              placeholder={kind === 'sprayer' ? 'Auto (e.g. ST-SP-03)' : 'Auto (e.g. ST-PU-03)'}
+              maxLength={40}
+              className={inputClass}
+            />
+          </Field>
+          <p className="rounded-lg bg-slate-50 px-3 py-2 text-xs text-slate-500">
+            Default deposit is fixed at <span className="font-mono font-semibold text-slate-700">{paiseToRupees(DEPOSIT_PAISE)}</span>. Tools start as <span className="font-semibold text-emerald-700">available</span>.
+          </p>
+          {err ? <p className="text-xs font-semibold text-red-600">{err}</p> : null}
+        </div>
+
+        <div className="flex justify-end gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-4">
+          <Button type="button" variant="ghost" onClick={onClose} disabled={saving}>
+            Cancel
+          </Button>
+          <Button type="submit" disabled={saving || invalid}>
+            <Plus className="h-4 w-4" />
+            {saving ? 'Adding…' : 'Add tool'}
+          </Button>
+        </div>
+      </form>
     </div>
   )
 }

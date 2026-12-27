@@ -1,5 +1,7 @@
+import { Suspense } from 'react'
 import { FileBarChart, LayoutDashboard, ReceiptIndianRupee, Wallet, Wrench } from 'lucide-react'
 import { Outlet } from 'react-router-dom'
+import { PageLoader } from '../Loader'
 import { DashboardShell } from './dashboard-ui'
 import { useLang } from '../../lib/i18n'
 
@@ -17,7 +19,9 @@ export default function AdminLayout() {
   const nav = ADMIN_NAV.map((item) => ({ ...item, label: t(item.key) }))
   return (
     <DashboardShell nav={nav} role={t('console.owner')}>
-      <Outlet />
+      <Suspense fallback={<PageLoader />}>
+        <Outlet />
+      </Suspense>
     </DashboardShell>
   )
 }

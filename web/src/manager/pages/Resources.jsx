@@ -155,6 +155,7 @@ export default function Resources() {
             </>
           }
         >
+
           {filtered.map((r) => {
             const dueIn = r.has_engine ? Number(r.next_service_hours) - Number(r.engine_hours) : null
             const serviceSoon = dueIn !== null && dueIn <= 20
@@ -245,7 +246,6 @@ function AddResourceModal({ draft, setDraft, onClose, onSubmit }) {
       setSaving(false)
     }
   }
-
   return (
     <div className="fixed inset-0 z-50 grid place-items-center bg-slate-900/40 p-4 backdrop-blur-sm">
       <form

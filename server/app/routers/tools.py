@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
+from ..ist_time import live_today_ist
 from ..models_ops import Invoice, SmallTool, SmallToolRental, Tool, ToolRental
 from ..security import require
 from .billing import InvoiceOut
@@ -101,6 +102,13 @@ class SmallToolOut(BaseModel):
     deposit_submitted: bool
     extra_days: int
     note: str | None
+
+
+class SmallToolIn(BaseModel):
+    """Create a new physical small tool in the register."""
+    name: str = Field(min_length=1, max_length=120)
+    kind: str = Field(pattern="^(sprayer|pump)$")
+    code: str | None = Field(default=None, max_length=40)
 
 
 class AllocateIn(BaseModel):
@@ -265,12 +273,69 @@ def next_booking_code() -> str:
     return f"ST-{datetime.now(timezone.utc):%Y%m%d}-{uuid4().hex[:4].upper()}"
 
 
+def next_small_tool_code(db: Session, kind: str) -> str:
+    """Generate the next sequential code for a small tool kind (e.g. ST-SP-03, ST-PU-03)."""
+    prefix = "ST-SP-" if kind == "sprayer" else "ST-PU-"
+    existing = db.scalars(select(SmallTool.code).where(SmallTool.code.like(f"{prefix}%"))).all()
+    max_num = 0
+    for code in existing:
+        suffix = code[len(prefix):]
+        if suffix.isdigit():
+            max_num = max(max_num, int(suffix))
+    return f"{prefix}{max_num + 1:02d}"
+
+
 @router.get("/tools/small", response_model=list[SmallToolOut])
 def list_small_tools(status: str | None = None, db: Session = Depends(get_db)):
     q = select(SmallTool).order_by(SmallTool.code)
     if status:
         q = q.where(SmallTool.status == status)
     return db.scalars(q).all()
+
+
+@router.post("/tools/small", response_model=SmallToolOut, status_code=201)
+def add_small_tool(body: SmallToolIn, db: Session = Depends(get_db)):
+    """Add a new small tool to the register as available."""
+    name = body.name.strip()
+    if not name:
+        raise HTTPException(422, "Enter the tool name")
+    raw_code = (body.code or "").strip().upper()
+    code = raw_code if raw_code else next_small_tool_code(db, body.kind)
+    if db.scalar(select(SmallTool.id).where(SmallTool.code == code)):
+        raise HTTPException(409, f"A small tool with code '{code}' already exists")
+    tool = SmallTool(
+        code=code,
+        name=name,
+        kind=body.kind,
+        status="available",
+        deposit_paise=DEPOSIT_PAISE,
+    )
+    db.add(tool)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, f"Could not add tool '{code}' — code may already exist")
+    db.refresh(tool)
+    return tool
+
+
+@router.delete("/tools/small/{tool_id}", status_code=204)
+def delete_small_tool(tool_id: int, db: Session = Depends(get_db)):
+    """Delete an unallocated small tool with no rental history (enforced by DB trigger & FK)."""
+    tool = db.get(SmallTool, tool_id)
+    if not tool:
+        raise HTTPException(404, "No such small tool")
+    if tool.status == "rented" or tool.booking_code or tool.farmer_name:
+        raise HTTPException(409, f"{tool.name} is currently allocated to a farmer. Return it before deleting.")
+    if db.scalar(select(SmallToolRental.id).where(SmallToolRental.tool_id == tool.id).limit(1)):
+        raise HTTPException(409, f"{tool.name} has rental history and cannot be deleted.")
+    db.delete(tool)
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(409, f"{tool.name} is allocated or referenced in rental history and cannot be deleted.")
 
 
 @router.get("/tools/small/rate", response_model=SmallRateOut)
@@ -301,7 +366,7 @@ def allocate_small_tool(tool_id: int, body: AllocateIn, db: Session = Depends(ge
         raise HTTPException(404, "No such small tool")
     if tool.status != "available":
         raise HTTPException(409, f"{tool.name} is already out with a farmer")
-    if body.rented_on < datetime.now(IST).date():
+    if body.rented_on < live_today_ist():
         raise HTTPException(422, "Date of rental cannot be before today")
     if body.return_due < body.rented_on:
         raise HTTPException(422, "Return date cannot be before the rental date")
@@ -349,7 +414,7 @@ def return_small_tool(tool_id: int, body: SmallReturnIn, db: Session = Depends(g
     if tool.status != "rented":
         raise HTTPException(409, "This tool is not out on rent")
 
-    returned_on = body.returned_on or datetime.now(IST).date()
+    returned_on = body.returned_on or live_today_ist()
     if tool.rented_on and returned_on < tool.rented_on:
         raise HTTPException(422, "Return date cannot be before the rental date")
 

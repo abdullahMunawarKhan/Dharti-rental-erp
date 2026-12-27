@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { CheckCircle2, Crosshair, Loader2, Moon, Plus, Sun, X } from 'lucide-react'
 import { formatDate } from '../lib/format'
+import { getLiveTimestampMs } from '../lib/dateUtils'
 import { statusTone } from '../lib/farmerApi'
 
 /* ------------------------------------------------------------------ shells */
@@ -524,14 +525,14 @@ export function useToast() {
 export function useCountdown(base, mins) {
   const target = base && mins != null ? new Date(base).getTime() + Number(mins) * 60000 : null
   const [remaining, setRemaining] = useState(() =>
-    target ? Math.max(0, Math.round((target - Date.now()) / 60000)) : null,
+    target ? Math.max(0, Math.round((target - getLiveTimestampMs()) / 60000)) : null,
   )
   useEffect(() => {
     if (!target) {
       setRemaining(null)
       return undefined
     }
-    const tick = () => setRemaining(Math.max(0, Math.round((target - Date.now()) / 60000)))
+    const tick = () => setRemaining(Math.max(0, Math.round((target - getLiveTimestampMs()) / 60000)))
     tick()
     const id = setInterval(tick, 30000)
     return () => clearInterval(id)

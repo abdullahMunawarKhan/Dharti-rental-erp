@@ -1,3 +1,4 @@
+import { Suspense } from 'react'
 import {
   // ClipboardList, // Job Logs module disabled for now
   LayoutDashboard,
@@ -10,6 +11,7 @@ import {
   Wallet,
 } from 'lucide-react'
 import { Outlet } from 'react-router-dom'
+import { PageLoader } from '../Loader'
 import { DashboardShell } from './dashboard-ui'
 import { useLang } from '../../lib/i18n'
 
@@ -32,7 +34,9 @@ export default function ManagerLayout() {
   const nav = MANAGER_NAV.map((item) => ({ ...item, label: t(item.key) }))
   return (
     <DashboardShell nav={nav} role={t('console.dispatch')}>
-      <Outlet />
+      <Suspense fallback={<PageLoader />}>
+        <Outlet />
+      </Suspense>
     </DashboardShell>
   )
 }

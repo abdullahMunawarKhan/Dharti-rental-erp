@@ -46,8 +46,9 @@ Plain **JSX** (no TypeScript, not shadcn). Components define local helpers inste
 | Database | **Supabase Postgres** (region: Tokyo / `ap-northeast-1`) |
 
 ### Voice (`voice/`)
-LiveKit Agents (Python) — Gnani Prisma (STT) / Timbre (TTS), LLM via LiveKit Inference.
-Farmer booking by phone; talks to the backend over `WS /agent/ws`. Exotel number → LiveKit SIP.
+LiveKit Agents (Python) — STT via **Soniox** (default) / Deepgram / Gnani Prisma, TTS via Gnani Timbre with a
+LiveKit voice fallback, LLM via LiveKit Inference (with a fallback chain).
+Farmer booking by phone; talks to the backend over `WS /agent/ws`. Call path: Exotel number → LiveKit SIP → agent worker.
 
 ### Mobile (`android/`)
 React Native + Expo APK for farmers (its own app id, screens and design). Not a WebView of the web app.
@@ -60,7 +61,7 @@ React Native + Expo APK for farmers (its own app id, screens and design). Not a 
 dharti-agri-rentals/
 ├── server/          FastAPI backend + SQL schema + seed + smoke tests
 │   ├── app/
-│   │   ├── routers/     auth, catalog, farmers, bookings, farmer_app,
+│   │   ├── routers/     admin, auth, catalog, farmers, bookings, farmer_app,
 │   │   │                fleet, jobs, tools, billing, diesel, dashboard, agent_ws
 │   │   ├── models.py        core tables (profiles, farmers, machines, bookings, ...)
 │   │   ├── models_ops.py    ops tables (invoices, payments, tools, diesel, fleet, operator_billing)
@@ -137,7 +138,8 @@ Frontend env (`web/.env`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, option
   The backend verifies the Supabase JWT (JWKS, ES256) and enforces roles with `require("owner", "staff")`.
   (The console route guards also accept the labels `admin`/`manager`, but the stored role is `owner`/`staff`.)
 - **Accounts are created by the server only.** Staff/operators via `seed.py`; farmers via
-  `POST /auth/farmer-signup` (links to an existing farmer row by phone, or creates one).
+  `POST /auth/farmer-signup` (links to an existing farmer row by phone, or creates one). Phone numbers are
+  matched on their **last 10 digits**, so `+919561857265` and `9561857265` are the same farmer.
   No OTP → anyone could claim a number; **demo only**.
 - **Writes go through FastAPI only**; clients never insert/update tables directly, so booking, billing and
   status rules live in one place. RLS has select policies only; the server connection owns the tables.
@@ -146,21 +148,22 @@ Frontend env (`web/.env`): `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, option
 
 ## 5. Dashboards & features
 
-> **Live vs. demo data.** Dispatch, Bookings, Farmers, Operators, Resources, Small Tools, Billing and the
-> Farmer portal read live data (`/bookings`, `/machines`, `/operators`, `/tools/*`, `/invoices`, `/dispatch`, ...).
-> The **owner-console** screens (`/admin/*`), **Outbox** and **Job Logs** call `/admin/*` and `/manager/*`
-> endpoints that the backend does not serve yet, so the web client falls back to seeded demo data
-> (`web/src/lib/api.js`).
+> **Live vs. demo data.** Everything in the web console reads live data through FastAPI: Dispatch,
+> Bookings, Farmers, Operators, Resources, Small Tools, Billing, the **owner console**
+> (`/admin/dashboard`, `/admin/financials`, `/admin/fleet-health`, `/admin/reports`) and the Farmer portal.
+> The owner dashboard and the manager Bookings screen also refresh automatically over Supabase Realtime.
+> Only **Outbox** (`/manager/outbox`) and **Job Logs** (`/manager/job-logs`) still fall back to seeded demo
+> data (`web/src/lib/api.js`) — the backend does not serve those routes yet.
 
 ### 5.1 Owner / Admin console — `/admin`
 
 | Page | Route | What it does |
 |---|---|---|
-| **Dashboard** | `/admin` | Operational + financial snapshot: 6 KPIs (available, in progress, under repair, today's bookings, missed calls, recovered), revenue (today/week/month), net profit + margin, **net profit per machine** (revenue − diesel − repairs − spares), **village khata dues**, **machine EMIs**, harvester **40% subsidy** tracker. Read-only. |
+| **Dashboard** | `/admin` | Live operational + financial snapshot: 6 KPIs (available, in progress, under repair, today's bookings, missed calls, recovered), revenue (today/week/month), net profit + margin (**after operator payables**), **net profit per machine** (revenue − diesel − repairs − spares − operator payables), **village khata dues**, **machine EMIs**, harvester **40% subsidy** tracker, plus two analytics cards — **Revenue by Service** (billed hours / acres / days from `bookings.billing_quantity`) and **Due to Operators** (from `operator_billing`). Read-only, auto-refreshes over Realtime. |
 | **Financials** | `/admin/financials` | 4 KPIs (invoiced, collected, outstanding, operator payroll), **Cash / UPI / Khata split**, invoice register, operator payroll table. (GST-exempt — farm machinery hire.) |
 | **Billing & Payment** | `/admin/billing` | Same shared page as the manager console (see 5.2). |
 | **Fleet Health** | `/admin/fleet-health` | Breakdown queue, service-due tracker, spares stock, diesel anomalies + cost impact. Critical banner when a spare hits zero stock. |
-| **Reports** | `/admin/reports` | Today KPIs, weekly revenue bar chart, seasonal (monsoon/winter) share, village revenue share, AI highlights, shareable text summary. |
+| **Reports** | `/admin/reports` | Live analytics: today KPIs (revenue, jobs, diesel, breakdowns, uptime, utilisation), weekly revenue bar chart, seasonal (monsoon/winter) share, village revenue share, auto-generated highlights, shareable text summary. |
 
 ### 5.2 Dispatch / Staff console — `/manager`
 
@@ -208,6 +211,28 @@ defaults to **Hindi**; light/dark theme supported.
   `farmers` rows). Role is hardcoded to `farmer`; staff/owner are created server-side only.
 - **Landing** (`/`): marketing page (Hero, Before/After, Services, Modules, Farmer App, Controller
   Dashboard, Fleet Health, Advisory, Analytics).
+
+### 5.6 Voice booking agent (phone)
+
+A farmer can book by **calling the business number**. The call goes **Exotel → LiveKit SIP → a LiveKit
+Agents worker** (`voice/`). The agent talks to the backend over `WS /agent/ws` and turns the call into a
+**draft booking** that staff confirm on the Bookings screen.
+
+- **Pipeline:** STT → LLM → TTS over LiveKit. The agent greets a **known farmer by name** (matched on the
+  last 10 phone digits) and collects service, date, village, field size + unit, and crop.
+- **Speech-to-text:** **Soniox** by default (accurate on short Hindi answers), or **Deepgram** / **Gnani**
+  (`STT_PROVIDER`). Village, machine and crop names are biased via keyterms, and near-misses from speech
+  recognition (e.g. "सामवेर") are matched to the right village.
+- **Text-to-speech:** Gnani Timbre, with an automatic **fallback to a LiveKit voice** (Cartesia) when Gnani
+  is busy or fails; the LLM likewise has a **fallback chain** across models so one slow model can't stall a call.
+- **Never leaves a farmer in silence:** a **silence guard** re-prompts, repeats the last question, or ends the
+  call politely after repeated no-answers; VAD and turn-endpointing are tuned for phone audio.
+- **Reliable dates:** the next 31 days are injected as a Hindi lookup table so the model never computes
+  "कल"/"परसों" itself; a past date is rejected and re-asked.
+- **Reads back** the whole booking in one spoken sentence, then `save_booking` sends a **draft** (never a
+  confirmed booking). Units and crops are normalised (bigha/acre, wheat/soybean) before saving.
+- Phone-created drafts (with transcript) appear **live** on the manager **Bookings** screen with a
+  "Phone call" badge, refreshed over Supabase Realtime.
 
 ---
 
@@ -259,6 +284,8 @@ owes its operator for the work:
 - Hours come from the job log (`end_hours − start_hours`), falling back to the booking estimate, then to
   one working day. A trip with **no operator assigned** produces no payable.
 - Status is **due** until settled; `POST /operator-bills/{id}/pay` marks it **paid** and stamps `paid_at`.
+- Payables also feed the **owner dashboard**: the accrued operator cost is subtracted from month/today net
+  profit, and the outstanding total is shown as **Due to operators** alongside the Revenue-by-Service card.
 
 ### Payments & khata
 Invoices with payments produce a running khata balance. Payment methods: **cash / upi / bank**. KPIs on the
@@ -375,6 +402,15 @@ PATCH /tools/small/{id}/extra-days     PATCH /tools/small/{id}/return
 **Diesel & dashboards**
 ```
 GET/POST /diesel          GET /dashboard      GET /dispatch
+```
+
+**Owner console (`/admin/*`, role `owner` | `staff`)**
+```
+GET  /admin/dashboard      owner KPIs: revenue, net profit, EMIs, subsidy,
+                           operator payables, revenue by service
+GET  /admin/financials     invoice summary, payment-mode split, operator payroll
+GET  /admin/fleet-health   breakdowns, service-due, spares, diesel anomalies
+GET  /admin/reports        daily/weekly KPIs, seasonal + village share, highlights
 ```
 
 **Farmer app (`/farmer/*`, role farmer)**

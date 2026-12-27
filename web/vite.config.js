@@ -20,6 +20,31 @@ export default defineConfig({
   // different copies (the app's and the root's). Two React instances means every hook
   // in a dependency like framer-motion throws "Invalid hook call". Pin one copy.
   resolve: { dedupe: ['react', 'react-dom'] },
+  build: {
+    rollupOptions: {
+      output: {
+        // Split rarely-changing vendor libraries into separate cached chunks.
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return undefined
+          if (id.includes('@supabase/')) return 'vendor-supabase'
+          if (id.includes('framer-motion')) return 'vendor-motion'
+          if (
+            id.includes('/react/') ||
+            id.includes('\\react\\') ||
+            id.includes('/react-dom/') ||
+            id.includes('\\react-dom\\') ||
+            id.includes('/react-router') ||
+            id.includes('\\react-router') ||
+            id.includes('/scheduler/') ||
+            id.includes('\\scheduler\\')
+          ) {
+            return 'vendor-react'
+          }
+          return undefined
+        },
+      },
+    },
+  },
   server: { proxy },
   preview: { proxy },
 })

@@ -7,6 +7,7 @@ amount `due_paise`, which this API exposes as `balance_paise`.
 import math
 import uuid
 from datetime import date, datetime, timezone
+from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -19,6 +20,7 @@ from ..db import get_db
 from ..models import Booking, Machine, Operator, Profile
 from ..models_ops import Invoice, JobLog, OperatorBilling, Payment
 from ..security import require
+from .admin import invalidate_admin_cache
 
 router = APIRouter(tags=["billing"], dependencies=[Depends(require("owner", "staff"))])
 staff = require("owner", "staff")
@@ -237,13 +239,28 @@ def list_invoices(farmer_id: int | None = None, unpaid: bool = False, db: Sessio
     return [InvoiceBalanceOut(**r) for r in rows]
 
 
-def release_booking(db: Session, booking: Booking) -> None:
-    """Mark the trip billed and hand the machine, implement and operator back to the pool."""
+def worked_hours_for(booking: Booking, job: JobLog | None) -> Decimal:
+    """Hours worked on this trip: job meter delta, else confirmed estimated_hours, else hourly request."""
+    if job is not None and job.end_hours is not None and job.end_hours > job.start_hours:
+        return Decimal(job.end_hours) - Decimal(job.start_hours)
+    if booking.estimated_hours is not None and booking.estimated_hours > 0:
+        return Decimal(booking.estimated_hours)
+    if booking.service == "rotavator" and booking.billing_quantity is not None and booking.billing_quantity > 0:
+        return Decimal(booking.billing_quantity)
+    return Decimal(0)
+
+
+def release_booking(db: Session, booking: Booking, job: JobLog | None = None) -> None:
+    """Mark the trip billed, record engine hours on powered machines, and free its resources."""
+    already_billed = booking.status == "billed"
     booking.status = "billed"
+    hours = Decimal(0) if already_billed else worked_hours_for(booking, job)
     for machine_id in {booking.machine_id, booking.implement_id} - {None}:
         machine = db.get(Machine, machine_id)
         if machine:
             machine.status = "available"
+            if machine.has_engine and hours > 0:
+                machine.engine_hours = Decimal(machine.engine_hours or 0) + hours
     if booking.operator_id:
         operator = db.get(Operator, booking.operator_id)
         if operator:
@@ -283,7 +300,7 @@ def create_invoice(body: InvoiceIn, user: Profile = Depends(staff), db: Session 
         collected = amount
 
     if body.complete_booking:
-        release_booking(db, booking)
+        release_booking(db, booking, job)
 
     try:
         db.commit()
@@ -291,6 +308,7 @@ def create_invoice(body: InvoiceIn, user: Profile = Depends(staff), db: Session 
         db.rollback()
         constraint = getattr(getattr(e.orig, "diag", None), "constraint_name", "") or ""
         raise HTTPException(409, f"Invoice rejected by the database ({constraint or 'constraint'})")
+    invalidate_admin_cache()
     db.refresh(invoice)
     return InvoiceCreateResult(invoice=InvoiceOut.model_validate(invoice), balance_paise=amount - collected,
                                collected_paise=collected, booking_status=booking.status)

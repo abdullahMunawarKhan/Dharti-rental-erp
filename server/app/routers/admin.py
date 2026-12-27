@@ -6,6 +6,8 @@ Money is integer paise everywhere. Dates are evaluated in Asia/Kolkata (IST).
 """
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+import threading
+import time
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict, Field
@@ -14,8 +16,8 @@ from sqlalchemy.orm import Session
 
 from ..app_settings import setting
 from ..db import get_db
-from ..models import ACTIVE, Booking, Call, Farmer, Machine, Operator, Profile, Village
-from ..models_ops import Breakdown, DieselLog, Invoice, JobLog, Payment, Repair, SparePart, SpareUsage
+from ..models import ACTIVE, Booking, Machine, Operator, Profile
+from ..models_ops import Breakdown, DieselLog, Invoice, JobLog, Payment, SparePart
 from ..security import require
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -23,6 +25,39 @@ router = APIRouter(prefix="/admin", tags=["admin"])
 IST = timezone(timedelta(hours=5, minutes=30))
 DIESEL_PRICE_KEY = "diesel_price_per_litre_paise"
 BALANCES = "public.v_invoice_balances"
+
+# Short in-process TTL cache for read-only aggregates (/admin/dashboard, /admin/reports).
+# Prevents repeat loads from re-running multi-query aggregations against Supabase.
+_CACHE_TTL_SECONDS = 15.0
+_cache_lock = threading.Lock()
+_response_cache: dict[str, tuple[float, object]] = {}
+
+
+def _cache_get(key: str):
+    now = time.monotonic()
+    with _cache_lock:
+        entry = _response_cache.get(key)
+        if entry is None:
+            return None
+        expires_at, value = entry
+        if now >= expires_at:
+            _response_cache.pop(key, None)
+            return None
+        return value
+
+
+def _cache_set(key: str, value: object, ttl: float = _CACHE_TTL_SECONDS) -> None:
+    with _cache_lock:
+        _response_cache[key] = (time.monotonic() + ttl, value)
+
+
+def invalidate_admin_cache(key: str | None = None) -> None:
+    """Drop one cached admin aggregate or clear the entire admin cache."""
+    with _cache_lock:
+        if key is None:
+            _response_cache.clear()
+        else:
+            _response_cache.pop(key, None)
 
 MACHINE_TYPE_LABELS = {
     "tractor": "Tractor + Rotavator",
@@ -177,169 +212,143 @@ def admin_dashboard(
     user: Profile = Depends(require("owner", "staff")),
     db: Session = Depends(get_db),
 ):
+    owner_name = user.name
+    owner_role = "Owner / Admin" if user.role == "owner" else "Staff"
+
+    cached = _cache_get("dashboard")
+    if cached is not None:
+        return cached.model_copy(
+            update={"owner": cached.owner.model_copy(update={"name": owner_name, "role": owner_role})}
+        )
+
     now_ist = datetime.now(IST)
     today, start_today, start_week, start_month = _ist_bounds(now_ist)
-    price = _diesel_price(db)
 
-    # --- Owner & headline counts ------------------------------------------
-    village_count = _int(db.scalar(select(func.count()).select_from(Village)))
-    farmer_count = _int(db.scalar(select(func.count()).select_from(Farmer)))
+    # Headline counts + the diesel price, in a single round trip.
+    head = db.execute(
+        text(
+            "SELECT "
+            "(SELECT COUNT(*) FROM public.villages) AS villages, "
+            "(SELECT COUNT(*) FROM public.farmers) AS farmers, "
+            "(SELECT COUNT(*) FROM public.bookings "
+            " WHERE preferred_date = :d "
+            "    OR (created_at AT TIME ZONE 'Asia/Kolkata')::date = :d) AS today_bookings, "
+            "(SELECT COUNT(*) FROM public.calls WHERE status = 'callback_needed') AS missed_calls, "
+            "(SELECT COUNT(*) FROM public.calls WHERE status = 'booked') AS recovered_calls, "
+            "(SELECT value_num FROM public.app_settings WHERE key = :price_key) AS diesel_price"
+        ),
+        {"d": today, "price_key": DIESEL_PRICE_KEY},
+    ).mappings().one()
+    village_count = _int(head["villages"])
+    farmer_count = _int(head["farmers"])
+    today_bookings = _int(head["today_bookings"])
+    missed_calls = _int(head["missed_calls"])
+    recovered_calls = _int(head["recovered_calls"])
+    price = Decimal(head["diesel_price"]) if head["diesel_price"] is not None else Decimal(0)
 
-    machines = db.scalars(select(Machine).order_by(Machine.id)).all()
-    in_progress_rows = db.execute(
-        select(Booking.machine_id, Booking.implement_id).where(Booking.status == "in_progress")
-    ).all()
-    busy_ids = {mid for pair in in_progress_rows for mid in pair if mid is not None}
+    # --- Revenue & expenses (IST today / 7-day / month), one statement -----
+    money = db.execute(
+        text(
+            "SELECT "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.invoices WHERE created_at >= :start_today) AS rev_today, "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.invoices WHERE created_at >= :start_week) AS rev_week, "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.invoices WHERE created_at >= :start_month) AS rev_month, "
+            "(SELECT COALESCE(SUM(litres), 0) FROM public.diesel_logs WHERE logged_at >= :start_today) AS diesel_today, "
+            "(SELECT COALESCE(SUM(litres), 0) FROM public.diesel_logs WHERE logged_at >= :start_month) AS diesel_month, "
+            "(SELECT COALESCE(SUM(cost_paise), 0) FROM public.repairs WHERE repaired_at >= :start_today) AS repairs_today, "
+            "(SELECT COALESCE(SUM(cost_paise), 0) FROM public.repairs WHERE repaired_at >= :start_month) AS repairs_month, "
+            "(SELECT COALESCE(SUM(su.cost_paise), 0) FROM public.spare_usage su "
+            " JOIN public.repairs r ON r.id = su.repair_id WHERE r.repaired_at >= :start_today) AS spares_today, "
+            "(SELECT COALESCE(SUM(su.cost_paise), 0) FROM public.spare_usage su "
+            " JOIN public.repairs r ON r.id = su.repair_id WHERE r.repaired_at >= :start_month) AS spares_month, "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE created_at >= :start_today) AS op_today, "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE created_at >= :start_month) AS op_month"
+        ),
+        {"start_today": start_today, "start_week": start_week, "start_month": start_month},
+    ).mappings().one()
 
-    under_repair_count = sum(1 for m in machines if m.status == "under_repair")
-    in_progress_count = len([m for m in machines if m.id in busy_ids and m.status != "under_repair"])
-    available_count = sum(1 for m in machines if m.status == "available" and m.id not in busy_ids)
-
-    today_bookings = _int(
-        db.scalar(
-            text(
-                "SELECT COUNT(*) FROM public.bookings "
-                "WHERE preferred_date = :d OR (created_at AT TIME ZONE 'Asia/Kolkata')::date = :d"
-            ),
-            {"d": today},
-        )
-    )
-    missed_calls = _int(
-        db.scalar(select(func.count()).select_from(Call).where(Call.status == "callback_needed"))
-    )
-    recovered_calls = _int(
-        db.scalar(select(func.count()).select_from(Call).where(Call.status == "booked"))
-    )
-
-    # --- Revenue & expenses (IST today / 7-day / month) -------------------
-    def _sum_invoices(since: datetime) -> int:
-        return _int(
-            db.scalar(
-                select(func.coalesce(func.sum(Invoice.amount_paise), 0)).where(Invoice.created_at >= since)
-            )
-        )
-
-    def _sum_diesel(since: datetime) -> int:
-        litres = db.scalar(
-            select(func.coalesce(func.sum(DieselLog.litres), 0)).where(DieselLog.logged_at >= since)
-        ) or Decimal(0)
-        return _int(Decimal(litres) * price)
-
-    def _sum_repairs(since: datetime) -> int:
-        return _int(
-            db.scalar(
-                select(func.coalesce(func.sum(Repair.cost_paise), 0)).where(Repair.repaired_at >= since)
-            )
-        )
-
-    def _sum_spares(since: datetime) -> int:
-        return _int(
-            db.scalar(
-                select(func.coalesce(func.sum(SpareUsage.cost_paise), 0))
-                .join(Repair, Repair.id == SpareUsage.repair_id)
-                .where(Repair.repaired_at >= since)
-            )
-        )
-
-    rev_today = _sum_invoices(start_today)
-    rev_week = _sum_invoices(start_week)
-    rev_month = _sum_invoices(start_month)
-
+    rev_today = _int(money["rev_today"])
+    rev_week = _int(money["rev_week"])
+    rev_month = _int(money["rev_month"])
     # Operator wage cost (from operator_billing): accrued when a trip is billed.
-    operator_cost_month = _int(
-        db.scalar(
-            text(
-                "SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing "
-                "WHERE created_at >= :since"
-            ),
-            {"since": start_month},
-        )
-    )
-    operator_cost_today = _int(
-        db.scalar(
-            text(
-                "SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing "
-                "WHERE created_at >= :since"
-            ),
-            {"since": start_today},
-        )
-    )
+    operator_cost_today = _int(money["op_today"])
+    operator_cost_month = _int(money["op_month"])
 
     cost_today = (
-        _sum_diesel(start_today) + _sum_repairs(start_today) + _sum_spares(start_today) + operator_cost_today
+        _int(Decimal(money["diesel_today"] or 0) * price)
+        + _int(money["repairs_today"])
+        + _int(money["spares_today"])
+        + operator_cost_today
     )
     cost_month = (
-        _sum_diesel(start_month) + _sum_repairs(start_month) + _sum_spares(start_month) + operator_cost_month
+        _int(Decimal(money["diesel_month"] or 0) * price)
+        + _int(money["repairs_month"])
+        + _int(money["spares_month"])
+        + operator_cost_month
     )
     net_today = rev_today - cost_today
     net_month = rev_month - cost_month
     margin = round((net_month / rev_month) * 100) if rev_month > 0 else 0
 
-    # --- Net profit per machine (this month) ------------------------------
-    rev_by_machine = {
-        mid: _int(total)
-        for mid, total in db.execute(
-            text(
-                "SELECT b.machine_id, COALESCE(SUM(i.amount_paise), 0) "
-                "FROM public.invoices i JOIN public.bookings b ON b.id = i.booking_id "
-                "WHERE b.machine_id IS NOT NULL AND i.created_at >= :since "
-                "GROUP BY b.machine_id"
-            ),
-            {"since": start_month},
-        ).all()
-    }
-    diesel_by_machine = {
-        mid: _int(Decimal(litres) * price)
-        for mid, litres in db.execute(
-            select(DieselLog.machine_id, func.coalesce(func.sum(DieselLog.litres), 0))
-            .where(DieselLog.logged_at >= start_month)
-            .group_by(DieselLog.machine_id)
-        ).all()
-    }
-    repair_by_machine = {
-        mid: _int(total)
-        for mid, total in db.execute(
-            select(Repair.machine_id, func.coalesce(func.sum(Repair.cost_paise), 0))
-            .where(Repair.machine_id.is_not(None), Repair.repaired_at >= start_month)
-            .group_by(Repair.machine_id)
-        ).all()
-    }
-    spares_by_machine = {
-        mid: _int(total)
-        for mid, total in db.execute(
-            select(Repair.machine_id, func.coalesce(func.sum(SpareUsage.cost_paise), 0))
-            .join(SpareUsage, SpareUsage.repair_id == Repair.id)
-            .where(Repair.machine_id.is_not(None), Repair.repaired_at >= start_month)
-            .group_by(Repair.machine_id)
-        ).all()
-    }
-    hours_by_machine = {
-        mid: float(hrs or 0)
-        for mid, hrs in db.execute(
-            text(
-                "SELECT b.machine_id, COALESCE(SUM(j.end_hours - j.start_hours), 0) "
-                "FROM public.job_logs j JOIN public.bookings b ON b.id = j.booking_id "
-                "WHERE b.machine_id IS NOT NULL AND j.end_hours IS NOT NULL "
-                "AND j.started_at >= :since "
-                "GROUP BY b.machine_id"
-            ),
-            {"since": start_month},
-        ).all()
-    }
+    # --- Machines + this-month rollups + live busy flag, one statement ----
+    machine_rows = db.execute(
+        text(
+            "WITH "
+            "rev AS (SELECT b.machine_id AS mid, COALESCE(SUM(i.amount_paise), 0) AS v "
+            "  FROM public.invoices i JOIN public.bookings b ON b.id = i.booking_id "
+            "  WHERE b.machine_id IS NOT NULL AND i.created_at >= :m GROUP BY b.machine_id), "
+            "dsl AS (SELECT machine_id AS mid, COALESCE(SUM(litres), 0) AS l "
+            "  FROM public.diesel_logs WHERE logged_at >= :m GROUP BY machine_id), "
+            "rep AS (SELECT machine_id AS mid, COALESCE(SUM(cost_paise), 0) AS v "
+            "  FROM public.repairs WHERE machine_id IS NOT NULL AND repaired_at >= :m GROUP BY machine_id), "
+            "spr AS (SELECT r.machine_id AS mid, COALESCE(SUM(su.cost_paise), 0) AS v "
+            "  FROM public.spare_usage su JOIN public.repairs r ON r.id = su.repair_id "
+            "  WHERE r.machine_id IS NOT NULL AND r.repaired_at >= :m GROUP BY r.machine_id), "
+            "hrs AS (SELECT b.machine_id AS mid, "
+            "  COALESCE(SUM(CASE "
+            "    WHEN j.end_hours IS NOT NULL AND j.end_hours > j.start_hours THEN j.end_hours - j.start_hours "
+            "    WHEN b.status IN ('done', 'billed') AND b.estimated_hours IS NOT NULL THEN b.estimated_hours "
+            "    ELSE 0 END), 0) AS h "
+            "  FROM public.bookings b LEFT JOIN public.job_logs j ON j.booking_id = b.id "
+            "  WHERE b.machine_id IS NOT NULL "
+            "    AND COALESCE(j.started_at, b.updated_at, b.created_at) >= :m "
+            "  GROUP BY b.machine_id) "
+            "SELECT m.id, m.name, m.type, m.engine_hours, m.status, m.loan_emi_paise, "
+            "  m.subsidy_percent, m.subsidy_status, "
+            "  COALESCE(rev.v, 0) AS revenue, COALESCE(dsl.l, 0) AS litres, "
+            "  COALESCE(rep.v, 0) AS repairs, COALESCE(spr.v, 0) AS spares, "
+            "  COALESCE(hrs.h, 0) AS hours, "
+            "  EXISTS (SELECT 1 FROM public.bookings b2 WHERE b2.status = 'in_progress' "
+            "          AND (b2.machine_id = m.id OR b2.implement_id = m.id)) AS busy "
+            "FROM public.machines m "
+            "LEFT JOIN rev ON rev.mid = m.id "
+            "LEFT JOIN dsl ON dsl.mid = m.id "
+            "LEFT JOIN rep ON rep.mid = m.id "
+            "LEFT JOIN spr ON spr.mid = m.id "
+            "LEFT JOIN hrs ON hrs.mid = m.id "
+            "ORDER BY m.id"
+        ),
+        {"m": start_month},
+    ).mappings().all()
+
+    busy_ids = {r["id"] for r in machine_rows if r["busy"]}
+    under_repair_count = sum(1 for r in machine_rows if r["status"] == "under_repair")
+    in_progress_count = sum(1 for r in machine_rows if r["id"] in busy_ids and r["status"] != "under_repair")
+    available_count = sum(1 for r in machine_rows if r["status"] == "available" and r["id"] not in busy_ids)
 
     net_profit_per_machine = []
-    for m in machines:
-        rev = rev_by_machine.get(m.id, 0)
-        dsl = diesel_by_machine.get(m.id, 0)
-        rep = repair_by_machine.get(m.id, 0)
-        spr = spares_by_machine.get(m.id, 0)
-        logged_hrs = hours_by_machine.get(m.id, 0.0)
-        display_hrs = round(logged_hrs if logged_hrs > 0 else float(m.engine_hours or 0), 1)
+    for r in machine_rows:
+        rev = _int(r["revenue"])
+        dsl = _int(Decimal(r["litres"] or 0) * price)
+        rep = _int(r["repairs"])
+        spr = _int(r["spares"])
+        logged_hrs = float(r["hours"] or 0)
+        display_hrs = round(logged_hrs if logged_hrs > 0 else float(r["engine_hours"] or 0), 1)
         net_profit_per_machine.append(
             MachineProfitOut(
-                id=f"M-{m.id:02d}",
-                name=m.name,
-                type=MACHINE_TYPE_LABELS.get(m.type, m.type.replace("_", " ").title()),
+                id=f"M-{r['id']:02d}",
+                name=r["name"],
+                type=MACHINE_TYPE_LABELS.get(r["type"], (r["type"] or "").replace("_", " ").title()),
                 hours=display_hrs,
                 revenue=rev,
                 diesel=dsl,
@@ -379,24 +388,24 @@ def admin_dashboard(
     due_date = _next_emi_date(today)
     emis = [
         EmiOut(
-            id=f"EMI-{m.id}",
-            name=f"{m.name} Loan",
-            amount=_int(m.loan_emi_paise),
+            id=f"EMI-{r['id']}",
+            name=f"{r['name']} Loan",
+            amount=_int(r["loan_emi_paise"]),
             dueAt=due_date,
             status="due",
         )
-        for m in machines
-        if _int(m.loan_emi_paise) > 0
+        for r in machine_rows
+        if _int(r["loan_emi_paise"]) > 0
     ]
 
     # --- Subsidy (derived from machines.subsidy_percent / subsidy_status) -
-    subsidy_machine = next((m for m in machines if float(m.subsidy_percent or 0) > 0), None)
+    subsidy_machine = next((r for r in machine_rows if float(r["subsidy_percent"] or 0) > 0), None)
     if subsidy_machine:
-        pct = round(float(subsidy_machine.subsidy_percent or 0))
-        st = subsidy_machine.subsidy_status or "pending"
+        pct = round(float(subsidy_machine["subsidy_percent"] or 0))
+        st = subsidy_machine["subsidy_status"] or "pending"
         # Schema does not store total machine cost; display sanctioned % cleanly.
         subsidy = SubsidyOut(
-            machine=subsidy_machine.name,
+            machine=subsidy_machine["name"],
             scheme="State Farm Mechanisation Scheme",
             total=0,
             sanctioned=0,
@@ -422,17 +431,17 @@ def admin_dashboard(
         )
 
     # --- Operator payables (from operator_billing) ------------------------
-    operator_due = _int(
-        db.scalar(
-            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'due'")
+    ob_tot = db.execute(
+        text(
+            "SELECT "
+            "COALESCE(SUM(amount_paise) FILTER (WHERE status = 'due'), 0) AS due, "
+            "COALESCE(SUM(amount_paise) FILTER (WHERE status = 'paid'), 0) AS paid, "
+            "COUNT(*) AS cnt FROM public.operator_billing"
         )
-    )
-    operator_paid = _int(
-        db.scalar(
-            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'paid'")
-        )
-    )
-    operator_count = _int(db.scalar(text("SELECT COUNT(*) FROM public.operator_billing")))
+    ).mappings().one()
+    operator_due = _int(ob_tot["due"])
+    operator_paid = _int(ob_tot["paid"])
+    operator_count = _int(ob_tot["cnt"])
 
     ob_rows = db.execute(
         text(
@@ -489,10 +498,10 @@ def admin_dashboard(
             )
         )
 
-    return AdminDashboardOut(
+    result = AdminDashboardOut(
         owner=OwnerOut(
-            name=user.name,
-            role="Owner / Admin" if user.role == "owner" else "Staff",
+            name=owner_name,
+            role=owner_role,
             villages=village_count,
             farmers=farmer_count,
         ),
@@ -519,6 +528,8 @@ def admin_dashboard(
         operatorPayables=operator_payables,
         revenueByService=revenue_by_service,
     )
+    _cache_set("dashboard", result)
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1011,43 +1022,45 @@ def admin_reports(
     user: Profile = Depends(require("owner", "staff")),
     db: Session = Depends(get_db),
 ):
+    cached = _cache_get("reports")
+    if cached is not None:
+        return cached
+
     now_ist = datetime.now(IST)
     today, start_today, start_week, start_month = _ist_bounds(now_ist)
-    price = _diesel_price(db)
 
-    # --- Daily KPIs (IST today) -------------------------------------------
-    rev_today = _int(
-        db.scalar(
-            select(func.coalesce(func.sum(Invoice.amount_paise), 0)).where(Invoice.created_at >= start_today)
-        )
-    )
-    jobs_today = _int(
-        db.scalar(select(func.count()).select_from(JobLog).where(JobLog.started_at >= start_today))
-    )
-    litres_today = db.scalar(
-        select(func.coalesce(func.sum(DieselLog.litres), 0)).where(DieselLog.logged_at >= start_today)
-    ) or Decimal(0)
-    diesel_today = _int(Decimal(litres_today) * price)
-    breakdowns_today = _int(
-        db.scalar(select(func.count()).select_from(Breakdown).where(Breakdown.reported_at >= start_today))
-    )
+    # --- Daily KPIs + uptime/utilisation + dues, one statement -----------
+    kpi = db.execute(
+        text(
+            "SELECT "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.invoices WHERE created_at >= :start_today) AS rev_today, "
+            "(SELECT COUNT(*) FROM public.job_logs WHERE started_at >= :start_today) AS jobs_today, "
+            "(SELECT COALESCE(SUM(litres), 0) FROM public.diesel_logs WHERE logged_at >= :start_today) AS litres_today, "
+            "(SELECT COUNT(*) FROM public.breakdowns WHERE reported_at >= :start_today) AS breakdowns_today, "
+            "(SELECT COUNT(*) FROM public.machines) AS total_machines, "
+            "(SELECT COUNT(*) FROM public.machines WHERE status = 'under_repair') AS under_repair, "
+            "(SELECT COUNT(DISTINCT b.machine_id) FROM public.job_logs j "
+            " JOIN public.bookings b ON b.id = j.booking_id "
+            " WHERE j.started_at >= :start_today AND b.machine_id IS NOT NULL) AS used_today, "
+            "(SELECT value_num FROM public.app_settings WHERE key = :price_key) AS diesel_price, "
+            "(SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'due') AS operator_due, "
+            f"(SELECT COALESCE(SUM(due_paise), 0) FROM {BALANCES}) AS khata_due"
+        ),
+        {"start_today": start_today, "price_key": DIESEL_PRICE_KEY},
+    ).mappings().one()
 
-    total_machines = _int(db.scalar(select(func.count()).select_from(Machine)))
-    under_repair = _int(
-        db.scalar(select(func.count()).select_from(Machine).where(Machine.status == "under_repair"))
-    )
+    price = Decimal(kpi["diesel_price"]) if kpi["diesel_price"] is not None else Decimal(0)
+    rev_today = _int(kpi["rev_today"])
+    jobs_today = _int(kpi["jobs_today"])
+    diesel_today = _int(Decimal(kpi["litres_today"] or 0) * price)
+    breakdowns_today = _int(kpi["breakdowns_today"])
+    total_machines = _int(kpi["total_machines"])
+    under_repair = _int(kpi["under_repair"])
     uptime = round((total_machines - under_repair) / total_machines * 100) if total_machines else 0
-    used_today = _int(
-        db.scalar(
-            text(
-                "SELECT COUNT(DISTINCT b.machine_id) FROM public.job_logs j "
-                "JOIN public.bookings b ON b.id = j.booking_id "
-                "WHERE j.started_at >= :since AND b.machine_id IS NOT NULL"
-            ),
-            {"since": start_today},
-        )
-    )
+    used_today = _int(kpi["used_today"])
     utilisation = round(used_today / total_machines * 100) if total_machines else 0
+    operator_due = _int(kpi["operator_due"])
+    khata_due = _int(kpi["khata_due"])
 
     # --- Weekly revenue (last 7 days incl. today) -------------------------
     week_rows = {
@@ -1100,9 +1113,8 @@ def admin_reports(
             "GROUP BY 1 ORDER BY revenue DESC LIMIT 6"
         )
     ).mappings().all()
-    village_grand = _int(
-        db.scalar(select(func.coalesce(func.sum(Invoice.amount_paise), 0)))
-    ) or 1
+    # Total paid across all invoices = the seasonal grand total computed above.
+    village_grand = season_grand or 1
     village_share = [
         ReportVillageOut(village=r["village"], share=round(_int(r["revenue"]) / village_grand * 100))
         for r in village_rows
@@ -1119,12 +1131,6 @@ def admin_reports(
         ),
         {"since": start_month},
     ).mappings().first()
-    operator_due = _int(
-        db.scalar(
-            text("SELECT COALESCE(SUM(amount_paise), 0) FROM public.operator_billing WHERE status = 'due'")
-        )
-    )
-    khata_due = _int(db.scalar(text(f"SELECT COALESCE(SUM(due_paise), 0) FROM {BALANCES}")))
 
     highlights = []
     if top_machine and _int(top_machine["revenue"]) > 0:
@@ -1140,7 +1146,7 @@ def admin_reports(
     if not highlights:
         highlights.append("No billing activity yet this period.")
 
-    return AdminReportsOut(
+    result = AdminReportsOut(
         generatedAt=now_ist.isoformat(),
         daily=ReportDailyOut(
             revenue=rev_today,
@@ -1155,3 +1161,5 @@ def admin_reports(
         villageShare=village_share,
         highlights=highlights,
     )
+    _cache_set("reports", result)
+    return result
